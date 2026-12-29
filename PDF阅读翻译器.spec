@@ -22,6 +22,16 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# PyMuPDF 2.x 的 hook 会把 layout ONNX 模型（约 50MB）和 mupdf-devel 开发文件
+# 一并打进 exe，本项目只用渲染与文本提取（layout 是惰性导入的，未使用），
+# 过滤掉，避免 exe 接近 GitHub 100MB 上限。
+_bs = chr(92)
+a.datas = [
+    d for d in a.datas
+    if not d[0].replace(_bs, "/").startswith(
+        ("pymupdf/layout/", "pymupdf/mupdf-devel/")
+    )
+]
 pyz = PYZ(a.pure)
 
 exe = EXE(

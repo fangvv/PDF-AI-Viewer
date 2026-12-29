@@ -1,7 +1,7 @@
 """PDF 阅读面板。
 
 使用 PyMuPDF 渲染页面，支持：
-- 鼠标刷选文本（拖拽选择）
+- 字符级鼠标刷选文本（拖拽选择、双击选词、三击选段、Ctrl+C 复制）
 - 滚轮翻页 / 滚动
 - 缩放
 - 页码跳转
@@ -9,12 +9,23 @@
 性能优化：按需渲染，只渲染当前可见的页面，避免打开大 PDF 时卡顿。
 """
 
-import pymupdf  # PyMuPDF
 import re
+import time
+
+import pymupdf  # PyMuPDF
 
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QTimer
-from PyQt6.QtGui import QPainter, QColor, QPen, QImage, QPixmap
-from PyQt6.QtWidgets import QWidget, QScrollArea, QVBoxLayout, QLabel
+from PyQt6.QtGui import QPainter, QColor, QPen, QImage, QPixmap, QKeySequence
+from PyQt6.QtWidgets import (
+    QWidget, QScrollArea, QVBoxLayout, QLabel, QApplication,
+)
+
+
+def _rect_union(a, b):
+    """两个 pymupdf.Rect 的外接矩形。"""
+    return pymupdf.Rect(
+        min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), max(a.y1, b.y1)
+    )
 
 
 def clean_text(text: str) -> str:
@@ -56,9 +67,28 @@ class PdfPageWidget(QWidget):
         self.setMouseTracking(True)
         # 文本选择光标（I 型）
         self.setCursor(Qt.CursorShape.IBeamCursor)
-        self._sel_start = None
-        self._sel_end = None
-        self._sel_rects = []
+        # 需要焦点才能接收 Ctrl+C 复制快捷键
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # 字符级选区状态
+        self._sel_anchor = None    # 选区锚点字符索引（拖动时的固定端）
+        self._sel_focus = None     # 选区焦点字符索引（跟随鼠标）
+        self._sel_range = None     # (start, end) 闭区间，当前选中的字符范围
+        self._sel_rects = []       # 高亮矩形（widget 坐标）
+        self._press_pos = None     # 本次按下的位置（widget 坐标）
+        self._dragged = False      # 本次按下后是否发生过拖动
+        # 多击检测（双击选词 / 三击选段）：Qt 第二次点击发 DoubleClick 而不是
+        # Press，这里统一按时间和距离计数，两种事件都走 _handle_left_click
+        self._click_count = 0
+        self._last_click_time = 0.0
+        self._last_click_pos = None
+        # 字符级文本布局缓存（首次选择时从 rawdict 构建，PDF 坐标）
+        self._text_layout_ready = False
+        self._flat_chars = []      # [(char, pymupdf.Rect), ...] 按阅读顺序
+        self._char_line = []       # 每个字符所属行索引
+        self._char_block = []      # 每个字符所属块索引
+        self._line_ranges = []     # [(start, end), ...] 每行字符闭区间
+        self._line_bboxes = []     # 每行外接矩形
+        self._block_ranges = []    # [(start, end), ...] 每块（段落）字符闭区间
         # 搜索高亮矩形（PDF 坐标，绘制时乘 zoom）
         self._search_rects = []
         # 页面链接：uri 链接（外部）与内部链接（跳转到文档内其他位置）
@@ -134,7 +164,9 @@ class PdfPageWidget(QWidget):
         self.zoom = zoom
         self._rendered = False
         self.pixmap = None
-        self._sel_rects = []
+        self._clear_selection()
+        self._press_pos = None
+        self._dragged = False
         rect = self.page.rect
         self.setFixedSize(int(rect.width * zoom), int(rect.height * zoom))
         self.update()
@@ -169,16 +201,236 @@ class PdfPageWidget(QWidget):
         self._search_rects = list(rects)
         self.update()
 
+    # ---------- 文本选择（字符级） ----------
+
+    def _ensure_text_layout(self):
+        """首次选择时从 rawdict 构建字符级布局缓存（PDF 坐标）。
+
+        一次构建后缩放/主题切换都无需重建；避免鼠标拖动时反复调用
+        get_text("dict") 造成卡顿。
+        """
+        if self._text_layout_ready:
+            return
+        self._text_layout_ready = True
+        data = self.page.get_text("rawdict")
+        flat = []
+        char_line = []
+        char_block = []
+        line_ranges = []
+        line_bboxes = []
+        block_ranges = []
+        block_idx = -1
+        for block in data.get("blocks", []):
+            if block.get("type") != 0:  # 只处理文本块
+                continue
+            block_start = len(flat)
+            block_idx += 1
+            for line in block.get("lines", []):
+                line_start = len(flat)
+                line_rect = None
+                for span in line.get("spans", []):
+                    for ch in span.get("chars", []):
+                        c = ch.get("c", "")
+                        bbox = ch.get("bbox")
+                        if not c or bbox is None:
+                            continue
+                        rect = pymupdf.Rect(bbox)
+                        flat.append((c, rect))
+                        char_line.append(len(line_ranges))
+                        char_block.append(block_idx)
+                        line_rect = (rect if line_rect is None
+                                     else _rect_union(line_rect, rect))
+                if len(flat) > line_start:
+                    line_ranges.append((line_start, len(flat) - 1))
+                    line_bboxes.append(line_rect)
+            if len(flat) > block_start:
+                block_ranges.append((block_start, len(flat) - 1))
+            else:
+                block_idx -= 1
+        self._flat_chars = flat
+        self._char_line = char_line
+        self._char_block = char_block
+        self._line_ranges = line_ranges
+        self._line_bboxes = line_bboxes
+        self._block_ranges = block_ranges
+
+    def _char_index_at(self, pos, clamp: bool = False):
+        """返回位置 pos（widget 坐标）附近最近的字符索引，空白太远返回 None。
+
+        clamp=True 时不做距离限制（拖出页面边缘时停在最近字符上）。
+        """
+        if not self._flat_chars:
+            return None
+        x = pos.x() / self.zoom
+        y = pos.y() / self.zoom
+        best_line = -1
+        best_dy = None
+        for i, rect in enumerate(self._line_bboxes):
+            if y < rect.y0:
+                dy = rect.y0 - y
+            elif y > rect.y1:
+                dy = y - rect.y1
+            else:
+                dy = 0.0
+            if best_dy is None or dy < best_dy:
+                best_dy = dy
+                best_line = i
+        if best_line < 0:
+            return None
+        if not clamp:
+            line_rect = self._line_bboxes[best_line]
+            line_h = max(line_rect.height, 6.0)
+            if best_dy > line_h * 1.5:
+                return None
+        start, end = self._line_ranges[best_line]
+        best_idx = start
+        best_dx = None
+        for idx in range(start, end + 1):
+            rect = self._flat_chars[idx][1]
+            cx = (rect.x0 + rect.x1) / 2
+            dx = abs(x - cx)
+            if best_dx is None or dx < best_dx:
+                best_dx = dx
+                best_idx = idx
+        return best_idx
+
+    _WORD_EXTRA = "-_'’"
+
+    def _is_word_char(self, c: str) -> bool:
+        return c.isalnum() or c in self._WORD_EXTRA
+
+    def _word_range_at(self, idx: int):
+        """返回包含字符 idx 的单词闭区间；行末连字符断词会接到相邻行。"""
+        flat = self._flat_chars
+        if idx < 0 or idx >= len(flat):
+            return idx, idx
+        line = self._char_line[idx]
+        line_start, line_end = self._line_ranges[line]
+        # 先在本行内扩展
+        start = idx
+        while start > line_start and self._is_word_char(flat[start - 1][0]):
+            start -= 1
+        end = idx
+        while end < line_end and self._is_word_char(flat[end + 1][0]):
+            end += 1
+        # 去掉首尾连接符（引号/连字符/下划线等）
+        while start <= end and not flat[start][0].isalnum():
+            start += 1
+        while end >= start and not flat[end][0].isalnum():
+            end -= 1
+        if start > end:
+            return idx, idx
+        # 行末断词：行尾是 '-' 且下一行以字母/数字开头 → 接上下一行半截词
+        while (line + 1 < len(self._line_ranges)
+               and line_end >= 1
+               and flat[line_end][0] == "-"
+               and end >= line_end - 1):
+            next_start, next_end = self._line_ranges[line + 1]
+            if next_start > next_end or not flat[next_start][0].isalnum():
+                break
+            new_end = next_start
+            while new_end < next_end and self._is_word_char(flat[new_end + 1][0]):
+                new_end += 1
+            while new_end >= next_start and not flat[new_end][0].isalnum():
+                new_end -= 1
+            if new_end < next_start:
+                break
+            end = new_end
+            line += 1
+            line_end = next_end
+        # 行首是断词后半：上一行以 '-' 结尾且前面是单词字符 → 接上上一行半截词
+        while True:
+            cur_line = self._char_line[start]
+            if cur_line <= 0:
+                break
+            cur_start, _ = self._line_ranges[cur_line]
+            if start != cur_start:
+                break
+            prev_start, prev_end = self._line_ranges[cur_line - 1]
+            if prev_end <= prev_start or flat[prev_end][0] != "-":
+                break
+            if not flat[prev_end - 1][0].isalnum():
+                break
+            new_start = prev_end - 1
+            while new_start > prev_start and self._is_word_char(flat[new_start - 1][0]):
+                new_start -= 1
+            while new_start <= prev_end and not flat[new_start][0].isalnum():
+                new_start += 1
+            if new_start > prev_end - 1:
+                break
+            start = new_start
+        return start, end
+
+    def _block_range_at(self, idx: int):
+        """返回包含字符 idx 的文本块（段落）闭区间。"""
+        if idx < 0 or idx >= len(self._flat_chars):
+            return idx, idx
+        bi = self._char_block[idx]
+        if 0 <= bi < len(self._block_ranges):
+            return self._block_ranges[bi]
+        return idx, idx
+
+    def _handle_left_click(self, event, force_double: bool = False):
+        """左键按下/双击统一入口：区分单击、双击选词、三击选段。"""
+        pos = event.position()
+        now = time.monotonic()
+        near = False
+        if self._last_click_pos is not None:
+            dx = abs(pos.x() - self._last_click_pos.x())
+            dy = abs(pos.y() - self._last_click_pos.y())
+            near = (dx + dy) <= 5
+        if (near and now - self._last_click_time
+                <= QApplication.doubleClickInterval() / 1000.0):
+            self._click_count += 1
+        else:
+            self._click_count = 1
+        if force_double and self._click_count < 2:
+            # Qt 的 DoubleClick 事件本身就是第二次点击（某些合成事件可能没有
+            # 前置 Press），保证按双击处理
+            self._click_count = 2
+        self._last_click_time = now
+        self._last_click_pos = pos
+        self._press_pos = pos
+        self._dragged = False
+        self.setFocus()
+        self._ensure_text_layout()
+        idx = self._char_index_at(pos)
+        if idx is None:
+            self._sel_anchor = None
+            self._sel_focus = None
+            self._clear_selection()
+            return
+        if self._click_count == 2:
+            start, end = self._word_range_at(idx)
+            self._sel_anchor, self._sel_focus = start, end
+            self._set_selection(start, end)
+        elif self._click_count >= 3:
+            start, end = self._block_range_at(idx)
+            self._sel_anchor, self._sel_focus = start, end
+            self._set_selection(start, end)
+        else:
+            # 单击：先不形成选区，等拖动时再选（单击不应选中单个字符）
+            self._sel_anchor = idx
+            self._sel_focus = idx
+            self._sel_range = None
+            self._sel_rects = []
+        self.update()
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self._sel_start = event.position()
-            self._sel_end = self._sel_start
-            self._sel_rects = []
-            self.update()
+            self._handle_left_click(event)
+
+    def mouseDoubleClickEvent(self, event):
+        # Qt 第二次点击发 DoubleClick 而不是 Press：统一按时间计数处理
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._handle_left_click(event, force_double=True)
+        else:
+            super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):
+        dragging = bool(event.buttons() & Qt.MouseButton.LeftButton)
         # 悬停检测：在链接上显示手型光标
-        if self._sel_start is None:
+        if not dragging:
             uri = self._link_at(event.position())
             internal = self._internal_link_at(event.position())
             if (uri or internal) and not self._hover_link:
@@ -187,108 +439,133 @@ class PdfPageWidget(QWidget):
             elif not uri and not internal and self._hover_link:
                 self._hover_link = None
                 self.setCursor(Qt.CursorShape.IBeamCursor)
-        if self._sel_start is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self._sel_end = event.position()
-            self._update_selection()
-            self.update()
+        if not dragging or self._sel_anchor is None:
+            return
+        if not self._dragged and self._press_pos is not None:
+            dx = abs(event.position().x() - self._press_pos.x())
+            dy = abs(event.position().y() - self._press_pos.y())
+            if dx + dy > 3:
+                self._dragged = True
+        if not self._dragged:
+            return
+        idx = self._char_index_at(event.position(), clamp=True)
+        if idx is None:
+            return
+        self._sel_focus = idx
+        self._set_selection(self._sel_anchor, idx)
+        self.update()
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._sel_start is not None:
-            self._sel_end = event.position()
-            self._update_selection()
-            text = self._extract_selected_text()
-            # 判断是否为点击（未拖动）且点在链接上
-            if self._sel_start == self._sel_end:
-                uri = self._link_at(event.position())
-                if uri:
-                    self.linkClicked.emit(uri)
-                    self._sel_start = None
-                    self._sel_end = None
-                    return
-                internal = self._internal_link_at(event.position())
-                if internal:
-                    target_page, target_rect = internal
-                    self.internalLinkClicked.emit(target_page, target_rect)
-                    self._sel_start = None
-                    self._sel_end = None
-                    return
-            elif text:
-                self.textSelected.emit(text)
-                # 同时发出全局坐标，用于显示浮动翻译按钮
-                self.textSelectedAt.emit(text, event.globalPosition().toPoint())
-            self._sel_start = None
-            self._sel_end = None
+        if event.button() != Qt.MouseButton.LeftButton or self._press_pos is None:
+            return
+        pos = event.position()
+        # 单击（未拖动）优先处理链接点击
+        if not self._dragged and self._click_count == 1:
+            uri = self._link_at(pos)
+            if uri:
+                self.linkClicked.emit(uri)
+                self._finish_press()
+                return
+            internal = self._internal_link_at(pos)
+            if internal:
+                target_page, target_rect = internal
+                self.internalLinkClicked.emit(target_page, target_rect)
+                self._finish_press()
+                return
+        if self._dragged:
+            idx = self._char_index_at(pos, clamp=True)
+            if idx is not None:
+                self._sel_focus = idx
+                self._set_selection(self._sel_anchor, idx)
+        text = ""
+        if self._dragged or self._click_count >= 2:
+            text = self._selected_text()
+        if text:
+            self.textSelected.emit(text)
+            # 同时发出全局坐标，用于显示浮动翻译按钮
+            self.textSelectedAt.emit(text, event.globalPosition().toPoint())
+        self._finish_press()
 
-    def _get_selected_spans(self):
-        """返回与刷选区域相交的文本 span 列表（按阅读顺序）。
+    def _finish_press(self):
+        self._press_pos = None
+        self._dragged = False
+        self.update()
 
-        每个 span: (text, x0, y0, x1, y1)
-        """
-        if self._sel_start is None or self._sel_end is None:
-            return []
-        rect = QRectF(self._sel_start, self._sel_end).normalized()
-        clip = pymupdf.Rect(
-            rect.left() / self.zoom,
-            rect.top() / self.zoom,
-            rect.right() / self.zoom,
-            rect.bottom() / self.zoom,
-        )
-        # 获取页面结构化文本
-        data = self.page.get_text("dict")
-        selected = []
-        for block in data.get("blocks", []):
-            if block.get("type") != 0:  # 只处理文本块
-                continue
-            for line in block.get("lines", []):
-                for span in line.get("spans", []):
-                    bbox = span.get("bbox")
-                    if not bbox:
-                        continue
-                    span_rect = pymupdf.Rect(bbox)
-                    # 判断 span 是否与刷选区域相交
-                    if span_rect.intersects(clip):
-                        selected.append((span.get("text", ""), *bbox))
-        return selected
+    def keyPressEvent(self, event):
+        # Ctrl+C 复制当前选中的 PDF 原文
+        if event.matches(QKeySequence.StandardKey.Copy):
+            text = self._selected_text()
+            if text:
+                QApplication.clipboard().setText(text)
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
-    def _update_selection(self):
-        spans = self._get_selected_spans()
+    # ---------- 选区计算 ----------
+
+    def _set_selection(self, start, end):
+        if start > end:
+            start, end = end, start
+        self._sel_range = (start, end)
+        self._update_selection_rects()
+
+    def _clear_selection(self):
+        self._sel_range = None
         self._sel_rects = []
-        for text, x0, y0, x1, y1 in spans:
-            r = QRectF(
-                x0 * self.zoom,
-                y0 * self.zoom,
-                (x1 - x0) * self.zoom,
-                (y1 - y0) * self.zoom,
-            )
-            self._sel_rects.append(r)
+        self.update()
 
-    def _extract_selected_text(self) -> str:
-        spans = self._get_selected_spans()
-        if not spans:
+    def _update_selection_rects(self):
+        """把当前字符区间按行合并成高亮矩形（widget 坐标）。"""
+        self._sel_rects = []
+        if self._sel_range is None:
+            return
+        start, end = self._sel_range
+        rects = []
+        cur = None
+        cur_line = None
+        for idx in range(start, end + 1):
+            if idx < 0 or idx >= len(self._flat_chars):
+                continue
+            rect = self._flat_chars[idx][1]
+            line = self._char_line[idx]
+            if cur is None:
+                cur, cur_line = pymupdf.Rect(rect), line
+            elif line == cur_line:
+                cur = _rect_union(cur, rect)
+            else:
+                rects.append(cur)
+                cur, cur_line = pymupdf.Rect(rect), line
+        if cur is not None:
+            rects.append(cur)
+        z = self.zoom
+        self._sel_rects = [
+            QRectF(r.x0 * z, r.y0 * z, (r.x1 - r.x0) * z, (r.y1 - r.y0) * z)
+            for r in rects
+        ]
+
+    def _selected_text(self) -> str:
+        """提取当前字符区间的文本。"""
+        if self._sel_range is None:
             return ""
-        # 按 span 顺序拼接文本，并根据几何位置判断分隔符：
-        # - 相邻 span 换行（y 坐标不同）→ 插入换行，交给 clean_text 转成空格
-        # - 同一行但 x 方向有间隙 → 插入空格，避免 "for"+"edge" 粘连成 "foredge"
-        # - 否则直接拼接（同一单词被拆成多个 span 的情况）
+        start, end = self._sel_range
         parts = []
         prev = None
-        for text, x0, y0, x1, y1 in spans:
-            if not text:
+        for idx in range(start, end + 1):
+            if idx < 0 or idx >= len(self._flat_chars):
                 continue
+            c, rect = self._flat_chars[idx]
+            line = self._char_line[idx]
             if prev is not None:
-                _, px0, py0, px1, py1 = prev
-                # 换行判断：y 中心相差超过半行高
-                cur_cy = (y0 + y1) / 2
-                prev_cy = (py0 + py1) / 2
-                line_h = max(y1 - y0, py1 - py0, 1e-6)
-                if abs(cur_cy - prev_cy) > line_h * 0.5:
+                pc, prect, pline = prev
+                if line != pline:
                     parts.append("\n")
-                elif x0 > px1 + 1e-6:  # 同一行但 x 有间隙
-                    parts.append(" ")
-            parts.append(text)
-            prev = (text, x0, y0, x1, y1)
-        raw = "".join(parts)
-        return clean_text(raw)
+                elif c != " " and pc != " ":
+                    # 有些 PDF 不生成空格字符，按字符间几何间隙补空格
+                    if rect.x0 - prect.x1 > max(1.0, rect.height * 0.2):
+                        parts.append(" ")
+            parts.append(c)
+            prev = (c, rect, line)
+        return clean_text("".join(parts))
 
 
 class PdfViewer(QScrollArea):
@@ -451,11 +728,32 @@ class PdfViewer(QScrollArea):
         if not self.page_widgets:
             return None
         value = self.verticalScrollBar().value()
+        # 取滚动位置所在的页；落在页间空隙时归到上一页末尾
+        index = 0
         for i, w in enumerate(self.page_widgets):
-            if w.y() <= value < w.y() + w.height():
-                ratio = (value - w.y()) / w.height() if w.height() else 0.0
-                return i, ratio
-        return None
+            if w.y() <= value:
+                index = i
+            else:
+                break
+        w = self.page_widgets[index]
+        ratio = (value - w.y()) / w.height() if w.height() else 0.0
+        ratio = max(0.0, min(ratio, 1.0))
+        return index, ratio
+
+    def capture_position(self):
+        """返回当前阅读位置 (页索引 0-based, 页内相对位置 0~1)。"""
+        return self._capture_position()
+
+    def restore_position(self, pos):
+        """恢复到 capture_position() 记录的位置。"""
+        if pos is None or not self.page_widgets:
+            return
+        i, _ratio = pos
+        if i < 0 or i >= len(self.page_widgets):
+            return
+        self._restore_position(pos)
+        self.pageChanged.emit(i + 1, len(self.page_widgets))
+        self._render_visible()
 
     def _restore_position(self, pos):
         """根据记录的 (页索引, 页内相对位置) 恢复滚动位置。"""

@@ -105,7 +105,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ## 功能特性 / Features
 
 - 📄 **PDF 阅读**：按需渲染，打开大文件也不卡顿；支持适合页面 / 适合宽度 / 百分比三种缩放模式，也可用 `Ctrl + 滚轮` 快速缩放
-- 🖱️ **鼠标刷选翻译**：按段落刷选文本，保持句子连续性，翻译效果更好
+- 🖱️ **精确划词翻译**：字符级选择，拖拽按阅读顺序选中任意片段；双击选单词、三击选整段；选中后按 `Ctrl + C` 可复制 PDF 原文（双击行末连字符断词会接上下一行）
 - 🎯 **浮动翻译按钮**：刷选文本后，翻译按钮自动出现在鼠标附近，点击即可翻译，无需移动鼠标
 - 🌐 **多翻译引擎**：内置微软 Edge、通用 OpenAI 兼容大模型、MyMemory 三个接口，可自动回退或手动选择
 - 🤖 **全文总结**：对整篇论文调用大模型生成结构化总结（背景、方法、数据、结论、优缺点、后续方向），流式输出实时显示，独立可缩放窗口，支持 Markdown 渲染与公式显示
@@ -114,11 +114,11 @@ select-to-translate → full-document summary → ask the paper → notes writte
 - 📂 **拖拽打开**：直接把 PDF 文件拖到窗口即可打开
 - 🖥️ **窗口状态记忆**：记住上次关闭时的窗口大小、位置与最大化状态
 - ⚙️ **大模型设置**：支持任意 OpenAI 兼容服务商（OpenAI、DeepSeek、智谱、硅基流动、本地 Ollama 等），模型名可从服务商下拉拉取
-- 📌 **阅读位置记忆**：自动记录每个 PDF 的阅读位置，下次打开自动跳转
+- 📌 **阅读位置记忆**：自动记录每个 PDF 的页码与页内位置，下次打开精确回到原处；切换 PDF 前也会自动保存当前位置
 - 🕘 **最近打开历史**：记录最近打开的 10 个文件，支持一键清空
 - 🔗 **PDF 链接可点击**：悬停显示手型光标，点击用系统浏览器打开；正文中的参考文献引用（内部链接）点击可直接跳转到文末对应条目
 - 🌙 **日间/夜间主题**：设置菜单可切换日间与夜间模式，夜间模式下 PDF 页面自动反色（白底变黑底），晚上读论文不刺眼
-- ⌨️ **快捷键**：`Ctrl + / Ctrl -` 调节缩放，`Ctrl + L` 切换全屏，`Ctrl + T` 翻译，`Ctrl + Shift + Q` 呼出 AI 问答
+- ⌨️ **快捷键**：`Ctrl + / Ctrl -` 调节缩放，`Ctrl + L` 切换全屏，`Ctrl + T` 翻译，`Ctrl + C` 复制选中原文，`Ctrl + Shift + Q` 呼出 AI 问答
 - 🔐 **API Key 安全存储**：大模型 Key 存入 Windows 凭据管理器（keyring），不落盘明文
 - 🕐 **状态栏日期时间**：右下角实时显示当前日期和时间，左侧显示当前翻译引擎状态
 - 🎨 **界面美化**：右侧面板卡片化（圆角 + 阴影）、翻译结果 Markdown 渲染、浮动按钮淡入动画、可调翻译字体、内置 Logo、关于对话框（含官网链接）
@@ -126,7 +126,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ---
 
 - 📄 **PDF reading**: on-demand rendering, smooth even for large files; supports Fit Page / Fit Width / Percentage zoom modes
-- 🖱️ **Select-to-translate**: selects text by paragraph to preserve sentence continuity for better translations
+- 🖱️ **Select-to-translate**: character-level selection — drag in reading order to select any fragment; double-click to select a word, triple-click to select a paragraph; press `Ctrl + C` to copy the selected PDF text (double-clicking a line-end hyphenated word joins the next line)
 - 🎯 **Floating translate button**: appears near the mouse after selecting text; click to translate without moving the mouse
 - 🌐 **Multiple translation engines**: built-in Microsoft Edge, generic OpenAI-compatible LLM, and MyMemory, with auto-fallback or manual selection
 - 🤖 **Full-document summary**: summarizes the entire paper via LLM (background, methods, data, findings, pros/cons, future work) with streaming output, shown in a resizable standalone window with Markdown rendering and formula display
@@ -135,11 +135,11 @@ select-to-translate → full-document summary → ask the paper → notes writte
 - 📂 **Drag & drop**: drag a PDF file onto the window to open it
 - 🖥️ **Window state memory**: remembers window size, position, and maximized state from the last session
 - ⚙️ **LLM settings**: supports any OpenAI-compatible provider (OpenAI, DeepSeek, Zhipu, SiliconFlow, local Ollama, etc.); model names can be fetched from the provider
-- 📌 **Reading position memory**: automatically remembers the position of each PDF and resumes there next time
+- 📌 **Reading position memory**: automatically remembers the page and the position within the page for each PDF and resumes there precisely next time; also saves the current position before switching PDFs
 - 🕘 **Recent files**: remembers the last 10 opened files, with one-click clear
 - 🔗 **Clickable PDF links**: shows a hand cursor on hover, opens in the system browser on click; in-text reference citations (internal links) jump directly to the corresponding entry at the end of the document
 - 🌙 **Light/Dark theme**: switch between light and dark modes in the Settings menu; in dark mode the PDF pages are automatically inverted (white background becomes black) for comfortable night reading
-- ⌨️ **Shortcuts**: `Ctrl + / Ctrl -` to zoom, `Ctrl + L` to toggle fullscreen, `Ctrl + T` to translate, `Ctrl + Shift + Q` to open the AI chat
+- ⌨️ **Shortcuts**: `Ctrl + / Ctrl -` to zoom, `Ctrl + L` to toggle fullscreen, `Ctrl + T` to translate, `Ctrl + C` to copy selected text, `Ctrl + Shift + Q` to open the AI chat
 - 🔐 **Secure API key storage**: LLM key is stored in the Windows Credential Manager (keyring), never in plaintext
 - 🕐 **Status bar clock**: shows the current date and time in the bottom-right corner, plus the active translation engine on the left
 - 🎨 **Polished UI**: card-based right panel (rounded corners + shadow), Markdown rendering for translation results, fade-in animation for the floating button, adjustable translation font, built-in logo, About dialog (with website link)
@@ -149,7 +149,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ## 使用说明 / Usage
 
 1. 点击「打开 PDF」或使用 `Ctrl + O` 打开一个 PDF 文件（也可直接把 PDF 拖到窗口）
-2. 在左侧 PDF 中用鼠标刷选要翻译的文本，翻译按钮会出现在鼠标附近，点击即可翻译
+2. 在左侧 PDF 中用鼠标刷选要翻译的文本（向下/向上拖拽按阅读顺序选择，双击选单词，三击选整段，`Ctrl + C` 复制选中原文），翻译按钮会出现在鼠标附近，点击即可翻译
 3. 翻译结果显示在右侧；也可点击「翻译选中内容」或按 `Ctrl + T`
 4. 可在右上角选择翻译引擎（自动 / 微软 Edge / 大模型 / MyMemory）
 5. 使用「A- / A+」按钮调节翻译字体大小
@@ -161,12 +161,12 @@ select-to-translate → full-document summary → ask the paper → notes writte
 11. 首次使用大模型翻译或总结前，请到「设置 → 大模型设置」填写接口地址、API Key 和模型名（AI 问答使用同一套配置）
 12. 夜间阅读可到「设置 → 主题」切换夜间模式，PDF 页面会自动反色，问答窗口同步切换
 13. 若 PDF 自带内部链接，点击正文中的参考文献引用（如 [1]）可直接跳转到文末对应条目
-14. 关闭程序后，下次打开同一 PDF 会自动跳转到上次阅读位置，并恢复窗口与问答窗口状态
+14. 关闭程序或切换 PDF 后，下次打开同一 PDF 会自动恢复到上次的页码和页内位置，并恢复窗口与问答窗口状态
 
 ---
 
 1. Click "Open PDF" or press `Ctrl + O` to open a PDF file (or drag a PDF onto the window)
-2. Select the text you want to translate in the PDF on the left; a translate button appears near the mouse — click it to translate
+2. Select the text you want to translate in the PDF on the left (drag in reading order; double-click for a word, triple-click for a paragraph, `Ctrl + C` to copy the original text); a translate button appears near the mouse — click it to translate
 3. The result appears on the right; you can also click "Translate Selected" or press `Ctrl + T`
 4. Choose a translation engine in the top-right (Auto / Microsoft Edge / LLM / MyMemory)
 5. Use the "A- / A+" buttons to adjust the translation font size
@@ -178,7 +178,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 11. Before using LLM translation or summary for the first time, configure the base URL, API key, and model under "Settings → LLM Settings" (the AI chat reuses the same configuration)
 12. For night reading, switch to dark mode under "Settings → Theme"; PDF pages are inverted and the chat window follows the theme
 13. If the PDF has internal links, click an in-text reference citation (e.g. [1]) to jump directly to the corresponding entry at the end of the document
-14. After closing, reopening the same PDF resumes at your last reading position and restores both window states
+14. After closing or switching PDFs, reopening the same PDF resumes at your last page and position within the page, and restores both window states
 
 ---
 
@@ -315,7 +315,7 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
 ```
 pdf_translator/
 ├── main.py          # 主窗口：分栏布局、工具栏、菜单栏、翻译/总结/问答线程、浮动按钮
-├── pdf_viewer.py    # PDF 阅读器：按需渲染、刷选、缩放、链接点击
+├── pdf_viewer.py    # PDF 阅读器：按需渲染、字符级选区、缩放、链接点击
 ├── translator.py    # 翻译引擎：Edge / OpenAI 兼容大模型 / MyMemory，流式总结与多轮对话
 ├── chat_window.py   # AI 阅读问答：浮动对话窗口（气泡渲染、流式显示、字号与主题）
 ├── chat_log.py      # 问答记录读写：与 PDF 同目录同名的 .md 笔记

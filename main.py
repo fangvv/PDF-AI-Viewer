@@ -85,11 +85,19 @@ class SummarizeWorker(QThread):
         super().__init__(parent)
         self.translator = translator
         self.text = text
+        self._stop = False
+
+    def stop(self):
+        """请求中断（流循环下一次迭代时生效）。"""
+        self._stop = True
 
     def run(self):
         parts = []
+        stream = self.translator.summarize_stream(self.text)
         try:
-            for piece in self.translator.summarize_stream(self.text):
+            for piece in stream:
+                if self._stop:
+                    break
                 if piece:
                     parts.append(piece)
                     self.chunk.emit(piece)
@@ -98,6 +106,11 @@ class SummarizeWorker(QThread):
             self.failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
+        finally:
+            # 提前中断时主动关闭生成器，及时释放底层 HTTP 连接
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
 
 
 class ChatWorker(QThread):
@@ -247,6 +260,10 @@ class MainWindow(QMainWindow):
         )
         self.current_pdf = None
         self.worker = None
+        self.summary_worker = None
+        # 已被新请求替代、等待自然结束的 QThread（保持引用，避免运行中被回收）
+        self._retired_workers = []
+        self._translate_seq = 0
         self.font_size = 14
         self.theme = "light"  # 主题：light / dark
         # 搜索状态
@@ -276,6 +293,8 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+-"), self, activated=lambda: self._zoom_pdf(-1))
         # Ctrl + L 切换全屏
         QShortcut(QKeySequence("Ctrl+L"), self, activated=self._toggle_fullscreen)
+        # Ctrl + T 翻译选中内容
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._translate_current)
         # Ctrl + Shift + Q 呼出 AI 阅读问答（Ctrl+Q 已被菜单里的「退出」占用）
         QShortcut(QKeySequence("Ctrl+Shift+Q"), self, activated=self._open_chat)
 
@@ -956,31 +975,105 @@ class MainWindow(QMainWindow):
         self.viewer.go_to_internal_link(page_index, rect)
         self.status.showMessage(f"已跳转到第 {page_index + 1} 页")
 
+    # ---------- 后台线程管理 ----------
+
+    @staticmethod
+    def _disconnect_worker(thread, signals):
+        """断开旧线程的信号，避免迟到结果泄入新请求/新窗口。"""
+        for signal in signals:
+            try:
+                signal.disconnect()
+            except TypeError:  # 本来就没连接
+                pass
+
+    def _retire_worker(self, thread, signals):
+        """作废旧后台线程：断开信号，等其自然结束后释放。
+
+        运行中的 QThread 必须保持引用，否则被 Python 回收会触发
+        “QThread: Destroyed while thread is still running”。仍运行的线程放入
+        _retired_workers，等 QThread.finished 后再移除并 deleteLater。
+        """
+        if thread is None:
+            return
+        self._disconnect_worker(thread, signals)
+        if not thread.isRunning():
+            thread.deleteLater()
+            return
+        self._retired_workers.append(thread)
+        thread.finished.connect(self._on_retired_worker_finished)
+        if not thread.isRunning() and thread in self._retired_workers:
+            # 极小竞态：连接前线程刚好结束，finished 信号已错过
+            self._retired_workers.remove(thread)
+            thread.deleteLater()
+
+    def _on_retired_worker_finished(self):
+        thread = self.sender()
+        if thread in self._retired_workers:
+            self._retired_workers.remove(thread)
+            thread.deleteLater()
+
+    def _cancel_translation(self):
+        """作废当前翻译请求（切换/关闭文档时调用）。"""
+        self._translate_seq += 1
+        if self.worker is not None:
+            self._retire_worker(self.worker, (self.worker.finished, self.worker.failed))
+            self.worker = None
+
+    def _save_reading_position(self):
+        """记录当前 PDF 的阅读位置（页码 + 页内相对位置）。"""
+        if not self.current_pdf:
+            return
+        pos = self.viewer.capture_position()
+        if pos is None:
+            page = self.viewer.current_page()
+            ratio = 0.0
+        else:
+            idx, ratio = pos
+            page = idx + 1
+        settings.save_position(
+            self.current_pdf, page, ratio,
+            self.viewer.verticalScrollBar().value(),
+        )
+
     def _translate_current(self):
         text = getattr(self, "_selected_text", "")
         if not text:
             return
         engine = self.engine_combo.currentData()
         engine_name = self.engine_combo.currentText()
+        # 作废上一轮翻译：断开旧线程信号，快速连点不会旧结果覆盖新结果
+        self._translate_seq += 1
+        seq = self._translate_seq
+        if self.worker is not None:
+            self._retire_worker(self.worker, (self.worker.finished, self.worker.failed))
         self.result_view.setPlainText("翻译中...")
         self.translate_btn.setEnabled(False)
         self.float_btn.hide()
         self.engine_status_label.setText(f"引擎：{engine_name} · 翻译中...")
-        self.worker = TranslateWorker(self.translator, text, engine)
-        self.worker.finished.connect(self._on_translate_done)
-        self.worker.failed.connect(self._on_translate_failed)
-        self.worker.start()
+        worker = TranslateWorker(self.translator, text, engine)
+        worker.seq = seq
+        worker.finished.connect(self._on_translate_done)
+        worker.failed.connect(self._on_translate_failed)
+        self.worker = worker
+        worker.start()
 
     def _on_translate_done(self, result):
+        seq = getattr(self.sender(), "seq", None)
+        if seq is not None and seq != self._translate_seq:
+            return
         # 用 Markdown 渲染翻译结果（支持加粗/标题/列表/代码块等）
         self.result_view.setMarkdown(result)
-        self.translate_btn.setEnabled(True)
+        self.translate_btn.setEnabled(bool(getattr(self, "_selected_text", "")))
         self.engine_status_label.setText(f"引擎：{self.engine_combo.currentText()}")
         self.status.showMessage("翻译完成")
 
     def _on_translate_failed(self, error):
+        seq = getattr(self.sender(), "seq", None)
+        if seq is not None and seq != self._translate_seq:
+            return
         self.result_view.setPlainText(f"翻译失败：\n{error}")
-        self.translate_btn.setEnabled(True)
+        self.translate_btn.setEnabled(bool(getattr(self, "_selected_text", "")))
+        self.engine_status_label.setText(f"引擎：{self.engine_combo.currentText()}")
         self.status.showMessage("翻译失败")
 
     def _set_result_hint(self):
@@ -998,6 +1091,16 @@ class MainWindow(QMainWindow):
         if not self.viewer.page_widgets:
             self.status.showMessage("请先打开一个 PDF 文件")
             return
+        # 上一次总结还在跑：先请求中断并断开信号，避免旧线程内容混进新总结
+        if self.summary_worker is not None:
+            if self.summary_worker.isRunning():
+                self.summary_worker.stop()
+            self._retire_worker(
+                self.summary_worker,
+                (self.summary_worker.chunk, self.summary_worker.finished,
+                 self.summary_worker.failed),
+            )
+            self.summary_worker = None
         # 取全文（限制长度，避免超出大模型上下文）
         text = self.viewer.document_text(max_chars=60000)
         if not text.strip():
@@ -1062,13 +1165,12 @@ class MainWindow(QMainWindow):
         if self.chat_worker is not None:
             if self.chat_worker.isRunning():
                 self.chat_worker.stop()
-                self.chat_worker.wait(3000)
-            for signal in (self.chat_worker.chunk, self.chat_worker.finished,
-                           self.chat_worker.failed):
-                try:
-                    signal.disconnect()
-                except TypeError:  # 本来就没连接
-                    pass
+            self._retire_worker(
+                self.chat_worker,
+                (self.chat_worker.chunk, self.chat_worker.finished,
+                 self.chat_worker.failed),
+            )
+            self.chat_worker = None
         history = self._build_chat_history(question)
         # 把当前文献全文像 Chatbox 附加文件一样随提问带上；无 PDF 或
         # 提取不到文本（扫描件）则为空，退回纯对话模式。
@@ -1109,6 +1211,9 @@ class MainWindow(QMainWindow):
             self.load_pdf(path)
 
     def load_pdf(self, path: str):
+        # 切换文档前：先保存旧文档的阅读位置，并作废未完成的翻译请求
+        self._save_reading_position()
+        self._cancel_translation()
         # 显示加载进度对话框
         progress = QProgressDialog("正在加载 PDF...", "取消", 0, 100, self)
         progress.setWindowTitle("加载中")
@@ -1165,20 +1270,23 @@ class MainWindow(QMainWindow):
         # 恢复阅读位置
         pos = settings.get_position(self.current_pdf)
         if pos:
-            self.viewer.go_to_page(pos.get("page", 1))
-            self.status.showMessage(f"已恢复到第 {pos.get('page', 1)} 页")
+            page = max(1, int(pos.get("page", 1)))
+            ratio = pos.get("ratio")
+            if ratio is not None:
+                self.viewer.restore_position((page - 1, float(ratio)))
+            else:
+                # 兼容旧版位置记录（只存了页码/像素滚动值）
+                self.viewer.go_to_page(page)
+            self.status.showMessage(f"已恢复到第 {page} 页")
 
     def close_pdf(self):
         """关闭当前 PDF。"""
         if not self.current_pdf:
             self.status.showMessage("当前没有打开的 PDF")
             return
-        # 记录阅读位置
-        settings.save_position(
-            self.current_pdf,
-            self.viewer.current_page(),
-            self.viewer.verticalScrollBar().value(),
-        )
+        # 作废未完成翻译并记录阅读位置
+        self._cancel_translation()
+        self._save_reading_position()
         self.viewer.clear_document()
         self.current_pdf = None
         self.setWindowTitle("PDF 阅读翻译器")
@@ -1357,17 +1465,24 @@ class MainWindow(QMainWindow):
 
     # ---------- 关闭 ----------
     def closeEvent(self, event):
-        # 先收尾问答线程，避免退出时 “QThread destroyed while running”
-        if getattr(self, "chat_worker", None) is not None and self.chat_worker.isRunning():
-            self.chat_worker.stop()
-            self.chat_worker.wait(2000)
+        # 先收尾所有后台线程，避免退出时 “QThread destroyed while running”
+        self._cancel_translation()
+        if self.summary_worker is not None and self.summary_worker.isRunning():
+            self.summary_worker.stop()
+        chat = getattr(self, "chat_worker", None)
+        if chat is not None and chat.isRunning():
+            chat.stop()
+        threads = []
+        for t in (chat, self.summary_worker, self.worker, *self._retired_workers):
+            if t is not None and t.isRunning() and t not in threads:
+                threads.append(t)
+        for t in threads:
+            if not t.wait(2000):
+                # 退出阶段兜底：仍不结束则强制终止，防止进程卡住或崩溃
+                t.terminate()
+                t.wait(500)
         # 自动记录阅读位置
-        if self.current_pdf:
-            settings.save_position(
-                self.current_pdf,
-                self.viewer.current_page(),
-                self.viewer.verticalScrollBar().value(),
-            )
+        self._save_reading_position()
         self._save_settings()
         self._save_window_state()
         event.accept()

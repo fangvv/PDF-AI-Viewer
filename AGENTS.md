@@ -23,7 +23,7 @@
 
 ```
 main.py          # 主窗口：分栏布局、工具栏、菜单栏、翻译/总结/问答线程、浮动按钮、全局样式
-pdf_viewer.py    # PDF 阅读器：按需渲染、刷选、缩放、链接点击
+pdf_viewer.py    # PDF 阅读器：按需渲染、字符级选区、缩放、链接点击
 translator.py    # 翻译引擎：Edge / OpenAI 兼容大模型 / MyMemory，流式总结与多轮对话
 chat_window.py   # AI 阅读问答：浮动对话窗口（气泡 HTML 渲染、流式显示、字号/主题）
 chat_log.py      # 问答记录读写：与 PDF 同目录同名的 .md 笔记
@@ -62,6 +62,10 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
    spec 里 EXE 的 `icon=['logo.ico']` 只影响 exe 文件本身的图标，不影响运行时任务栏图标。
    另外 **PyQt6 没有 `QApplication.setAppUserModelID`**（会 AttributeError），设置 Windows 任务栏
    AppUserModelID 需用 `ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID`（见 `main()`）。
+5. **PyMuPDF 2.x 的 layout 资源**：新版 hook 会把 `pymupdf/layout` 下约 50MB 的 ONNX 模型和
+   `pymupdf/mupdf-devel` 开发文件打包进 exe（体积从 ~60MB 涨到 ~99MB）。本项目只用渲染与
+   文本提取（layout 是惰性导入、未使用），spec 中已用 `a.datas = [...]` 过滤掉这两类数据；
+   不要删掉这段过滤，否则 exe 会再次逼近 100MB 上限。
 
 ### 标准工作流（每次改代码后都要做）
 
@@ -110,6 +114,28 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
 - **内部链接跳转（参考文献）**：`PdfPageWidget` 解析 `page.get_links()` 中 `kind == 1` 的
   内部链接（目标页 + 目标矩形），点击时发 `internalLinkClicked` 信号；`PdfViewer.go_to_internal_link()`
   复用 `scroll_to_rect()` 跳转。外部 `uri` 链接仍走 `linkClicked` 用系统浏览器打开。
+- **字符级选区（pdf_viewer.py）**：不要改回 span 级 `span_rect.intersects(clip)`（会把整行选进去）。
+  `PdfPageWidget._ensure_text_layout()` 首次交互时从 `page.get_text("rawdict")` 构建并缓存字符级布局
+  （`_flat_chars` / `_char_line` / `_char_block` / `_line_ranges` / `_block_ranges`，PDF 坐标，
+  缩放/切主题都不重建）；拖动按阅读顺序取字符区间（`_sel_anchor`→`_sel_focus`），高亮按行合并矩形；
+  双击选词（`_word_range_at`，含行末连字符断词接续）、三击选块/段（`_block_range_at`）；
+  多击计数统一在 `_handle_left_click` 按时间+距离统计（Qt 第二次点击发 `mouseDoubleClickEvent`
+  而不是 `mousePressEvent`，两者都要路由过去）；`Ctrl+C` 靠 `StrongFocus` + `keyPressEvent` 复制
+  `_selected_text()`；单击不形成选区、点击空白清除选区。
+- **后台线程管理（main.py）**：不要直接覆盖正在运行的 `self.worker` / `self.summary_worker` /
+  `self.chat_worker`，也不要在 `wait(timeout)` 超时后丢弃引用（会触发 `QThread: Destroyed while
+  thread is still running`）。统一用 `_retire_worker(thread, signals)`：先断开自定义信号（迟到结果不泄入），
+  仍在运行的线程放进 `_retired_workers` 保持引用，等 `QThread.finished` 后移除并 `deleteLater()`。
+  翻译另有 `_translate_seq` + `TranslateWorker.seq` 序号守卫（旧结果不覆盖新结果）；
+  `SummarizeWorker` / `ChatWorker` 都有 `stop()`；`closeEvent` 必须收尾所有线程（含 `_retired_workers`，
+  等不到则 `terminate()` 兑底）。
+- **阅读位置（settings.py / main.py / pdf_viewer.py）**：`save_position(pdf_path, page, ratio, scroll)`
+  存 `page`（1-based）+ `ratio`（页内相对位置 0~1，`PdfViewer.capture_position()` 取）；恢复用
+  `viewer.restore_position((page-1, ratio))`，旧记录没有 `ratio` 时回退 `go_to_page(page)`。
+  `load_pdf` 切换文档前必须调 `_save_reading_position()`（并 `_cancel_translation()`），否则上一份
+  的位置会丢；`close_pdf` / `closeEvent` 也走同一个 helper。
+- **快捷键**：`Ctrl+T` 翻译选中内容是 `_setup_shortcuts()` 里真实注册的 QShortcut（README/提示里一直
+  有写，曾漏注册）；改快捷键列表时同步改 README 与 `_set_result_hint()` 提示文字。
 - **连续打开多个 PDF**：`PdfViewer._clear_pages()` 删除旧页面时，必须先 `layout.removeWidget(w)`
   再 `deleteLater()`。因为 `deleteLater()` 是延迟删除，若只 deleteLater 不 removeWidget，
   连续快速打开多个 PDF 时新旧页面会混在一起。
@@ -156,7 +182,7 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
   - **被中断的回答仍写 `.md`**，但末尾追加 `（回答中断）`；完全失败（无内容）不写，避免脏数据。
   - **防串会话**：关闭/切换 PDF 会 `reset_session()`，此时迟到的 `finished` 信号靠
     `finish_answer`/`show_answer_error` 开头的「会话已重置」守卫丢弃；连续提问时 `_on_chat_ask`
-    先 `stop()+wait()` 旧线程并 **disconnect 信号**，否则旧线程排队的 `finished` 泄入下一轮。
+    用 `_retire_worker` 断开旧线程信号并保留引用到其自然结束（旧线程排队的 `finished` 不会泄入下一轮）。
   - 问答窗口几何存在 `settings.json` 的 `chat_geometry`（hex，同 `window_geometry` 那套写法）。
 
 - **`latex_fallback.py`**：原 `SummaryWindow._latex_to_unicode` 抽出来的共用模块，

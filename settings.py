@@ -96,10 +96,18 @@ def load_positions() -> dict:
         return {}
 
 
-def save_position(pdf_path: str, page: int, scroll: int = 0) -> None:
-    """保存某个 PDF 的阅读位置。"""
+def save_position(pdf_path: str, page: int, ratio: float = 0.0, scroll: int = 0) -> None:
+    """保存某个 PDF 的阅读位置。
+
+    page: 页码（1-based）；ratio: 页内相对位置（0~1，按页高比例）；
+    scroll: 旧版像素滚动值，仅保留兼容，恢复时优先用 ratio。
+    """
     positions = load_positions()
-    positions[pdf_path] = {"page": page, "scroll": scroll}
+    positions[pdf_path] = {
+        "page": page,
+        "ratio": round(float(ratio), 6),
+        "scroll": int(scroll),
+    }
     try:
         with open(_positions_file(), "w", encoding="utf-8") as f:
             json.dump(positions, f, ensure_ascii=False, indent=2)
