@@ -122,6 +122,9 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
   多击计数统一在 `_handle_left_click` 按时间+距离统计（Qt 第二次点击发 `mouseDoubleClickEvent`
   而不是 `mousePressEvent`，两者都要路由过去）；`Ctrl+C` 靠 `StrongFocus` + `keyPressEvent` 复制
   `_selected_text()`；单击不形成选区、点击空白清除选区。
+  **双栏论文**：`_ensure_text_layout()` 先用 `_order_lines_for_reading()` 重排阅读顺序（页面中部找跨越
+  最少的栏间断点分左右栏，左栏→右栏，通栏标题/页脚按 y 插入）；`_char_index_at()` 必须同时算行框的
+  横向与纵向距离——只看 y 时右栏与左栏同 y 的行距离相同，会永远选中先出现的左栏行，导致右栏选不中。
 - **后台线程管理（main.py）**：不要直接覆盖正在运行的 `self.worker` / `self.summary_worker` /
   `self.chat_worker`，也不要在 `wait(timeout)` 超时后丢弃引用（会触发 `QThread: Destroyed while
   thread is still running`）。统一用 `_retire_worker(thread, signals)`：先断开自定义信号（迟到结果不泄入），

@@ -9,6 +9,7 @@
 性能优化：按需渲染，只渲染当前可见的页面，避免打开大 PDF 时卡顿。
 """
 
+import bisect
 import re
 import time
 
@@ -213,20 +214,15 @@ class PdfPageWidget(QWidget):
             return
         self._text_layout_ready = True
         data = self.page.get_text("rawdict")
-        flat = []
-        char_line = []
-        char_block = []
-        line_ranges = []
-        line_bboxes = []
-        block_ranges = []
-        block_idx = -1
+        # 先收集原始行（字符 + 行框 + 所属块），重排阅读顺序后再展开
+        raw_lines = []
+        block_id = 0
         for block in data.get("blocks", []):
             if block.get("type") != 0:  # 只处理文本块
                 continue
-            block_start = len(flat)
-            block_idx += 1
+            has_chars = False
             for line in block.get("lines", []):
-                line_start = len(flat)
+                chars = []
                 line_rect = None
                 for span in line.get("spans", []):
                     for ch in span.get("chars", []):
@@ -235,24 +231,135 @@ class PdfPageWidget(QWidget):
                         if not c or bbox is None:
                             continue
                         rect = pymupdf.Rect(bbox)
-                        flat.append((c, rect))
-                        char_line.append(len(line_ranges))
-                        char_block.append(block_idx)
+                        chars.append((c, rect))
                         line_rect = (rect if line_rect is None
                                      else _rect_union(line_rect, rect))
-                if len(flat) > line_start:
-                    line_ranges.append((line_start, len(flat) - 1))
-                    line_bboxes.append(line_rect)
-            if len(flat) > block_start:
-                block_ranges.append((block_start, len(flat) - 1))
-            else:
-                block_idx -= 1
+                if chars:
+                    raw_lines.append({
+                        "chars": chars,
+                        "bbox": line_rect,
+                        "block_id": block_id,
+                    })
+                    has_chars = True
+            if has_chars:
+                block_id += 1
+        ordered_lines = self._order_lines_for_reading(raw_lines)
+        # 展开成按阅读顺序的扁平字符数组，并重新分组块（保证三击选段在
+        # 重排后仍按连续字符区间工作）
+        flat = []
+        char_line = []
+        char_block = []
+        line_ranges = []
+        line_bboxes = []
+        block_ranges = []
+        group_id = -1
+        cur_block_id = None
+        group_start = 0
+        for line in ordered_lines:
+            if line["block_id"] != cur_block_id:
+                if group_id >= 0:
+                    block_ranges.append((group_start, len(flat) - 1))
+                cur_block_id = line["block_id"]
+                group_id += 1
+                group_start = len(flat)
+            line_start = len(flat)
+            for c, rect in line["chars"]:
+                flat.append((c, rect))
+                char_line.append(len(line_ranges))
+                char_block.append(group_id)
+            line_ranges.append((line_start, len(flat) - 1))
+            line_bboxes.append(line["bbox"])
+        if group_id >= 0:
+            block_ranges.append((group_start, len(flat) - 1))
         self._flat_chars = flat
         self._char_line = char_line
         self._char_block = char_block
         self._line_ranges = line_ranges
         self._line_bboxes = line_bboxes
         self._block_ranges = block_ranges
+
+    def _order_lines_for_reading(self, raw_lines: list) -> list:
+        """把原始行按阅读顺序排列。
+
+        单栏页面保持 rawdict 顺序；双栏页面按「左栏从上到下 → 右栏从上到下」
+        排列，跨栏的标题/页脚/通栏图注按纵向位置插入，避免内容流逐行交错时
+        选右栏把左栏行夹进来。
+        """
+        if len(raw_lines) < 4:
+            return raw_lines
+        width = self.page.rect.width
+        if width <= 0:
+            width = max((l["bbox"].x1 for l in raw_lines), default=0.0)
+        if width <= 0:
+            return raw_lines
+        # 在页面中部找一条被行跨越最少的竖直线作为栏间分界（容错非居中栏距）
+        best_split = width / 2.0
+        best_key = None
+        for step in range(35, 66):
+            split = width * step / 100.0
+            cross = sum(
+                1 for l in raw_lines
+                if l["bbox"].x0 < split - 0.5 and l["bbox"].x1 > split + 0.5
+            )
+            key = (cross, abs(split - width / 2.0))
+            if best_key is None or key < best_key:
+                best_key = key
+                best_split = split
+        split = best_split
+        left, right, spanning = [], [], []
+        for l in raw_lines:
+            bx = l["bbox"]
+            if bx.x1 <= split + 0.5:
+                l["_col"] = 0
+                left.append(l)
+            elif bx.x0 >= split - 0.5:
+                l["_col"] = 1
+                right.append(l)
+            else:
+                l["_col"] = -1
+                spanning.append(l)
+        # 只有两侧都有多行才认为是双栏，避免误伤单栏居中排版
+        if len(left) < 2 or len(right) < 2:
+            return raw_lines
+        if len(left) + len(right) < 0.6 * len(raw_lines):
+            return raw_lines
+        col_y_min = min(l["bbox"].y0 for l in left + right)
+        col_y_max = max(l["bbox"].y1 for l in left + right)
+        top_span, bottom_span, middle_span = [], [], []
+        for l in spanning:
+            if l["bbox"].y1 <= col_y_min + 1.0:
+                top_span.append(l)
+            elif l["bbox"].y0 >= col_y_max - 1.0:
+                bottom_span.append(l)
+            else:
+                middle_span.append(l)
+        top_span.sort(key=lambda l: (l["bbox"].y0, l["bbox"].x0))
+        bottom_span.sort(key=lambda l: (l["bbox"].y0, l["bbox"].x0))
+        middle_span.sort(key=lambda l: (l["bbox"].y0, l["bbox"].x0))
+        boundaries = [
+            (l["bbox"].y0 + l["bbox"].y1) / 2 for l in middle_span
+        ]
+        bands = [[] for _ in range(len(middle_span) + 1)]
+        for l in left + right:
+            yc = (l["bbox"].y0 + l["bbox"].y1) / 2
+            band = bisect.bisect_left(boundaries, yc)
+            bands[band].append(l)
+        ordered = list(top_span)
+        for i, band_lines in enumerate(bands):
+            band_left = sorted(
+                (l for l in band_lines if l["_col"] == 0),
+                key=lambda l: (l["bbox"].y0, l["bbox"].x0),
+            )
+            band_right = sorted(
+                (l for l in band_lines if l["_col"] == 1),
+                key=lambda l: (l["bbox"].y0, l["bbox"].x0),
+            )
+            ordered.extend(band_left)
+            ordered.extend(band_right)
+            if i < len(middle_span):
+                ordered.append(middle_span[i])
+        ordered.extend(bottom_span)
+        return ordered
 
     def _char_index_at(self, pos, clamp: bool = False):
         """返回位置 pos（widget 坐标）附近最近的字符索引，空白太远返回 None。
@@ -264,17 +371,29 @@ class PdfPageWidget(QWidget):
         x = pos.x() / self.zoom
         y = pos.y() / self.zoom
         best_line = -1
+        best_key = None
         best_dy = None
         for i, rect in enumerate(self._line_bboxes):
+            # 到行框的横向/纵向距离（点在框内则为 0）。必须同时考虑横向：
+            # 双栏论文里右栏的行与左栏同一 y 的行纵向距离相同，只看 y
+            # 会永远选中排在前面的左栏行，导致右栏怎么点都选不中。
+            if x < rect.x0:
+                dx = rect.x0 - x
+            elif x > rect.x1:
+                dx = x - rect.x1
+            else:
+                dx = 0.0
             if y < rect.y0:
                 dy = rect.y0 - y
             elif y > rect.y1:
                 dy = y - rect.y1
             else:
                 dy = 0.0
-            if best_dy is None or dy < best_dy:
-                best_dy = dy
+            key = (dx + dy, dy)
+            if best_key is None or key < best_key:
+                best_key = key
                 best_line = i
+                best_dy = dy
         if best_line < 0:
             return None
         if not clamp:

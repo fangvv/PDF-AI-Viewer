@@ -105,7 +105,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ## 功能特性 / Features
 
 - 📄 **PDF 阅读**：按需渲染，打开大文件也不卡顿；支持适合页面 / 适合宽度 / 百分比三种缩放模式，也可用 `Ctrl + 滚轮` 快速缩放
-- 🖱️ **精确划词翻译**：字符级选择，拖拽按阅读顺序选中任意片段；双击选单词、三击选整段；选中后按 `Ctrl + C` 可复制 PDF 原文（双击行末连字符断词会接上下一行）
+- 🖱️ **精确划词翻译**：字符级选择，拖拽按阅读顺序选中任意片段（支持双栏论文按栏选择）；双击选单词、三击选整段；选中后按 `Ctrl + C` 可复制 PDF 原文（双击行末连字符断词会接上下一行）
 - 🎯 **浮动翻译按钮**：刷选文本后，翻译按钮自动出现在鼠标附近，点击即可翻译，无需移动鼠标
 - 🌐 **多翻译引擎**：内置微软 Edge、通用 OpenAI 兼容大模型、MyMemory 三个接口，可自动回退或手动选择
 - 🤖 **全文总结**：对整篇论文调用大模型生成结构化总结（背景、方法、数据、结论、优缺点、后续方向），流式输出实时显示，独立可缩放窗口，支持 Markdown 渲染与公式显示
@@ -126,7 +126,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ---
 
 - 📄 **PDF reading**: on-demand rendering, smooth even for large files; supports Fit Page / Fit Width / Percentage zoom modes
-- 🖱️ **Select-to-translate**: character-level selection — drag in reading order to select any fragment; double-click to select a word, triple-click to select a paragraph; press `Ctrl + C` to copy the selected PDF text (double-clicking a line-end hyphenated word joins the next line)
+- 🖱️ **Select-to-translate**: character-level selection — drag in reading order to select any fragment (column-aware for two-column papers); double-click to select a word, triple-click to select a paragraph; press `Ctrl + C` to copy the selected PDF text (double-clicking a line-end hyphenated word joins the next line)
 - 🎯 **Floating translate button**: appears near the mouse after selecting text; click to translate without moving the mouse
 - 🌐 **Multiple translation engines**: built-in Microsoft Edge, generic OpenAI-compatible LLM, and MyMemory, with auto-fallback or manual selection
 - 🤖 **Full-document summary**: summarizes the entire paper via LLM (background, methods, data, findings, pros/cons, future work) with streaming output, shown in a resizable standalone window with Markdown rendering and formula display
