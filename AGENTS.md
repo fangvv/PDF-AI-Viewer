@@ -111,9 +111,22 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
   Unicode 数学符号；显示端 `SummaryWindow._latex_to_unicode` 做兜底转换（去 `$...$` 定界符、
   `\frac`→`(a)/(b)`、常用命令→Unicode、上下标）。注意 replacements 的 key 用**单反斜杠**
   raw string（`r"\alpha"`），不要写成 `r"\\alpha"`（那是两个反斜杠，匹配不到）。
-- **全文搜索**：`PdfViewer.search()` 用 `page.search_for()` 返回 `(page_index, rect)` 列表；
-  `scroll_to_rect()` 按 `w.y() + rect.y0*zoom - viewport_height/2` 让高亮垂直居中。
-  搜索词未变时再点「搜索」跳到下一个结果（见 `_do_search` 的 `_last_search_text` 逻辑）。
+- **全文搜索**：界面搜索由 `main.py` 的 `SearchWorker(QThread)` 在后台执行——它**自己**
+  `pymupdf.open(path)` 一份独立文档（不要跨线程访问 `viewer.doc`），逐页 `search_for()`，
+  每页之间检查 `stop()`；结果经 `found` 信号回到 `_on_search_done`，用 `worker.seq` + `_search_seq`
+  丢弃过期结果。搜索词未变时再点「搜索」跳到下一个结果（`_last_search_text`）；`load_pdf` /
+  `close_pdf` / `closeEvent` 调 `_cancel_search()` / `_reset_search_state()` 清理旧结果与线程。
+  高亮定位仍用 `scroll_to_rect()`（`w.y() + rect.y0*zoom - viewport_height/2`）。
+  `PdfViewer.search()` 只剩同步辅助实现，界面不再调用。
+- **PDF 文本清洗（pdf_viewer.py）**：`clean_selection_text()`（选区翻译）与
+  `clean_document_text()`（文档文本/总结问答）共同调用 `_clean_pdf_text()`。
+  行末 `-\n` 前后均为字母时去掉连字符直接拼（`experi-\nmental` → `experimental`）；
+  不跨行的 `state-of-the-art` 保留；其余 `-\n` 保留连字符，换行转空格。不要改回保留连字符的旧逻辑。
+- **页面位图缓存回收（pdf_viewer.py）**：`PdfPageWidget.release_pixmap()` 释放位图但保留占位尺寸，
+  再次可见时 `ensure_rendered()` 按需重渲染。`_render_visible()` 渲染可见页 ±1 页缓冲、回收当前
+  可见页 ±2 页之外的位图，并调 `_enforce_pixmap_budget()` 在已渲染位图总量超过
+  `MAX_PIXMAP_BYTES`（256MB）时优先回收离视口最远的页面（不回收视口内正在显示的页面）。
+  不要去掉这些回收逻辑，否则长文档/高缩放时内存持续增长。
 - **主题（日间/夜间）**：`main.py` 底部定义 `_APP_STYLE`（日间）和 `_APP_STYLE_DARK`（夜间）
   两套全局样式表，`_set_theme()` 切换并保存到 settings.json 的 `theme` 字段（兼容旧 `dark_mode`）。
   切换时 `_apply_theme_to_widgets()` 同步更新硬编码颜色的控件（浮动按钮、A-/A+ 字体按钮、

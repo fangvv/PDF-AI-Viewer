@@ -9,6 +9,8 @@ import os
 import sys
 import webbrowser
 
+import pymupdf
+
 from PyQt6.QtCore import Qt, QThread, QTimer, QByteArray, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QKeySequence, QShortcut, QIcon, QPixmap, QTextCursor
 from PyQt6.QtWidgets import (
@@ -151,6 +153,48 @@ class ChatWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class SearchWorker(QThread):
+    """后台全文搜索线程。
+
+    在独立线程里重新打开一份 PyMuPDF 文档（不共享 GUI 线程的 Document，
+    避免跨线程访问同一 Document），支持在页与页之间响应停止请求。
+    """
+
+    found = pyqtSignal(list)   # [(page_index, pymupdf.Rect), ...]
+    failed = pyqtSignal(str)
+
+    def __init__(self, pdf_path: str, text: str, parent=None):
+        super().__init__(parent)
+        self.pdf_path = pdf_path
+        self.text = text
+        self._stop = False
+
+    def stop(self):
+        """请求中断（遍历下一页前生效）。"""
+        self._stop = True
+
+    def run(self):
+        doc = None
+        results = []
+        try:
+            doc = pymupdf.open(self.pdf_path)
+            for i, page in enumerate(doc):
+                if self._stop:
+                    break
+                for rect in page.search_for(self.text):
+                    results.append((i, pymupdf.Rect(rect)))
+                if self._stop:
+                    break
+            if not self._stop:
+                self.found.emit(results)
+        except Exception as exc:  # noqa: BLE001
+            if not self._stop:
+                self.failed.emit(str(exc))
+        finally:
+            if doc is not None:
+                doc.close()
+
+
 class SummaryWindow(QWidget):
     """AI 总结独立窗口，可缩放、可滚动显示长总结。"""
 
@@ -270,6 +314,8 @@ class MainWindow(QMainWindow):
         self._search_results = []
         self._search_index = -1
         self._last_search_text = ""
+        self._search_seq = 0
+        self.search_worker = None
 
         # 窗口状态防抖保存（resize/move 后延迟写入，避免频繁写文件）
         self._save_timer = QTimer(self)
@@ -853,34 +899,92 @@ class MainWindow(QMainWindow):
     def _on_spin_changed(self, value):
         self.viewer.go_to_page(value)
 
+    def _cancel_search(self):
+        """作废/停止正在进行的全文搜索。"""
+        self._search_seq += 1
+        if self.search_worker is not None:
+            if self.search_worker.isRunning():
+                self.search_worker.stop()
+            self._retire_worker(
+                self.search_worker,
+                (self.search_worker.found, self.search_worker.failed),
+            )
+            self.search_worker = None
+
+    def _reset_search_state(self):
+        """清空搜索状态（切换/关闭 PDF 时调用，避免旧文档结果残留）。"""
+        self._cancel_search()
+        self._search_results = []
+        self._search_index = -1
+        self._last_search_text = ""
+        self.search_prev_btn.setEnabled(False)
+        self.search_next_btn.setEnabled(False)
+        self.search_count_label.setText("")
+        self.viewer.clear_search()
+
     def _do_search(self):
-        """执行全文搜索。
+        """执行全文搜索（后台线程）。
 
         若搜索词与上次相同，则跳到下一个结果（相当于「下一个」）；
-        若搜索词变化，则重新搜索并跳到第一个结果。
+        若搜索词变化，则取消旧搜索、后台重新搜索并跳到第一个结果。
         """
         text = self.search_edit.text().strip()
         if not text or not self.current_pdf:
             return
         if text != self._last_search_text:
-            # 搜索词变化：重新搜索，跳到第一个
+            # 搜索词变化：取消上一次搜索，后台重新搜索
+            self._cancel_search()
             self._last_search_text = text
-            self._search_results = self.viewer.search(text)
+            self._search_results = []
             self._search_index = -1
-            if self._search_results:
-                self.search_prev_btn.setEnabled(True)
-                self.search_next_btn.setEnabled(True)
-                self.search_count_label.setText(f"共 {len(self._search_results)} 处")
-                self._goto_search(1)
-            else:
-                self.search_prev_btn.setEnabled(False)
-                self.search_next_btn.setEnabled(False)
-                self.search_count_label.setText("未找到")
-                self.viewer.clear_search()
-                self.status.showMessage(f"未找到「{text}」")
+            self._search_seq += 1
+            seq = self._search_seq
+            self.search_prev_btn.setEnabled(False)
+            self.search_next_btn.setEnabled(False)
+            self.search_count_label.setText("搜索中...")
+            self.viewer.clear_search()
+            self.status.showMessage(f"正在搜索「{text}」...")
+            worker = SearchWorker(self.current_pdf, text)
+            worker.seq = seq
+            worker.found.connect(self._on_search_done)
+            worker.failed.connect(self._on_search_failed)
+            self.search_worker = worker
+            worker.start()
         else:
-            # 搜索词未变：跳到下一个结果
+            # 搜索词未变：搜索进行中则忽略，否则跳到下一个结果
+            if self.search_worker is not None and self.search_worker.isRunning():
+                return
             self._goto_search(1)
+
+    def _on_search_done(self, results):
+        seq = getattr(self.sender(), "seq", None)
+        if seq is not None and seq != self._search_seq:
+            return
+        self._search_results = results
+        self._search_index = -1
+        if self._search_results:
+            self.search_prev_btn.setEnabled(True)
+            self.search_next_btn.setEnabled(True)
+            self.search_count_label.setText(f"共 {len(self._search_results)} 处")
+            self._goto_search(1)
+        else:
+            self.search_prev_btn.setEnabled(False)
+            self.search_next_btn.setEnabled(False)
+            self.search_count_label.setText("未找到")
+            self.viewer.clear_search()
+            self.status.showMessage(f"未找到「{self._last_search_text}」")
+
+    def _on_search_failed(self, error):
+        seq = getattr(self.sender(), "seq", None)
+        if seq is not None and seq != self._search_seq:
+            return
+        self._last_search_text = ""
+        self._search_results = []
+        self._search_index = -1
+        self.search_prev_btn.setEnabled(False)
+        self.search_next_btn.setEnabled(False)
+        self.search_count_label.setText("搜索失败")
+        self.status.showMessage(f"搜索失败：{error}")
 
     def _goto_search(self, step: int):
         """跳转到下一个/上一个搜索结果。"""
@@ -1211,9 +1315,10 @@ class MainWindow(QMainWindow):
             self.load_pdf(path)
 
     def load_pdf(self, path: str):
-        # 切换文档前：先保存旧文档的阅读位置，并作废未完成的翻译请求
+        # 切换文档前：先保存旧文档的阅读位置，并作废未完成的翻译/搜索请求
         self._save_reading_position()
         self._cancel_translation()
+        self._reset_search_state()
         # 显示加载进度对话框
         progress = QProgressDialog("正在加载 PDF...", "取消", 0, 100, self)
         progress.setWindowTitle("加载中")
@@ -1284,8 +1389,9 @@ class MainWindow(QMainWindow):
         if not self.current_pdf:
             self.status.showMessage("当前没有打开的 PDF")
             return
-        # 作废未完成翻译并记录阅读位置
+        # 作废未完成翻译/搜索并记录阅读位置
         self._cancel_translation()
+        self._reset_search_state()
         self._save_reading_position()
         self.viewer.clear_document()
         self.current_pdf = None
@@ -1467,6 +1573,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         # 先收尾所有后台线程，避免退出时 “QThread destroyed while running”
         self._cancel_translation()
+        self._cancel_search()
         if self.summary_worker is not None and self.summary_worker.isRunning():
             self.summary_worker.stop()
         chat = getattr(self, "chat_worker", None)

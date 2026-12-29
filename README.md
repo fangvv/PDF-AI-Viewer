@@ -110,7 +110,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 - 🌐 **多翻译引擎**：内置微软 Edge、通用 OpenAI 兼容大模型、MyMemory 三个接口，可自动回退或手动选择
 - 🤖 **全文总结**：对整篇论文调用大模型生成结构化总结（背景、方法、数据、结论、优缺点、后续方向），流式输出实时显示，独立可缩放窗口，支持 Markdown 渲染与公式显示
 - 💬 **边读边问（AI 问答）**：阅读时随时呼出独立对话窗口，用同一套大模型配置多轮提问，每次提问自动附带整篇文献作上下文（同 Chatbox 附加文件）；问答自动追加到与 PDF 同目录同名的 `.md` 笔记（`A.pdf` → `A.md`），重开文献即恢复历史；支持流式输出、随时中断、字号调节、夜间主题，可一键用系统默认程序打开笔记
-- 🔍 **全文搜索**：关键词全文搜索，结果黄色高亮并自动垂直居中定位，支持上一个/下一个循环跳转
+- 🔍 **全文搜索**：关键词全文搜索（后台线程执行，不卡界面），结果黄色高亮并自动垂直居中定位，支持上一个/下一个循环跳转
 - 📂 **拖拽打开**：直接把 PDF 文件拖到窗口即可打开
 - 🖥️ **窗口状态记忆**：记住上次关闭时的窗口大小、位置与最大化状态
 - ⚙️ **大模型设置**：支持任意 OpenAI 兼容服务商（OpenAI、DeepSeek、智谱、硅基流动、本地 Ollama 等），模型名可从服务商下拉拉取
@@ -131,7 +131,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 - 🌐 **Multiple translation engines**: built-in Microsoft Edge, generic OpenAI-compatible LLM, and MyMemory, with auto-fallback or manual selection
 - 🤖 **Full-document summary**: summarizes the entire paper via LLM (background, methods, data, findings, pros/cons, future work) with streaming output, shown in a resizable standalone window with Markdown rendering and formula display
 - 💬 **Ask while reading (AI chat)**: summon a standalone chat window anytime and ask multi-turn questions using the same LLM configuration, with the whole document automatically attached as context (like attaching a file in Chatbox); every Q&A is appended to a Markdown note next to the PDF (`A.pdf` → `A.md`), history is restored when you reopen the file; answers stream in, can be interrupted, with adjustable font size, dark theme and one-click "open note" in your system editor
-- 🔍 **Full-text search**: keyword search across the whole document, results highlighted in yellow and auto-centered vertically, with prev/next cyclic navigation
+- 🔍 **Full-text search**: keyword search across the whole document in a background thread (UI stays responsive), results highlighted in yellow and auto-centered vertically, with prev/next cyclic navigation
 - 📂 **Drag & drop**: drag a PDF file onto the window to open it
 - 🖥️ **Window state memory**: remembers window size, position, and maximized state from the last session
 - ⚙️ **LLM settings**: supports any OpenAI-compatible provider (OpenAI, DeepSeek, Zhipu, SiliconFlow, local Ollama, etc.); model names can be fetched from the provider

@@ -29,22 +29,36 @@ def _rect_union(a, b):
     )
 
 
-def clean_text(text: str) -> str:
-    """清洗 PDF 提取的文本，恢复句子连续性。
+def _clean_pdf_text(text: str) -> str:
+    """清洗 PDF 提取文本的公共实现。
 
-    - 处理连字符断词（如 "cogeneration-\\nbased" → "cogeneration-based"）
+    - 行末断词：字母 + "-" + 换行 + 字母 → 去掉连字符直接拼接
+      （如 "experi-\\nmental" → "experimental"）
+    - 其余 "-" + 换行（前后非字母）保留连字符
     - 其余换行替换为空格（英文句子跨行）
     - 合并多余空格
     """
     if not text:
         return ""
-    # 连字符断词：单词末尾的 "-" + 换行 → 直接连接
+    # 行末断词：字母 + 连字符 + 换行 + 字母 → 去掉连字符直接拼
+    text = re.sub(r"(?<=[A-Za-z])-\s*\n\s*(?=[A-Za-z])", "", text)
+    # 其余断行连字符（前后不是字母，如复合词跨行）保留连字符
     text = re.sub(r"-\s*\n\s*", "-", text)
     # 其余换行替换为空格
     text = re.sub(r"\s*\n\s*", " ", text)
     # 合并多余空格
     text = re.sub(r"\s+", " ", text)
     return text.strip()
+
+
+def clean_selection_text(text: str) -> str:
+    """清洗 PDF 选区文本（用于划词翻译）。"""
+    return _clean_pdf_text(text)
+
+
+def clean_document_text(text: str) -> str:
+    """清洗整页/整篇文档提取的文本（用于总结/问答等文档文本）。"""
+    return _clean_pdf_text(text)
 
 
 class PdfPageWidget(QWidget):
@@ -132,6 +146,14 @@ class PdfPageWidget(QWidget):
         if self._rendered:
             return
         self._render()
+        self.update()
+
+    def release_pixmap(self):
+        """释放页面位图缓存（保留占位尺寸，再次可见时按需重渲染）。"""
+        if self.pixmap is None and not self._rendered:
+            return
+        self.pixmap = None
+        self._rendered = False
         self.update()
 
     def _render(self):
@@ -684,7 +706,7 @@ class PdfPageWidget(QWidget):
                         parts.append(" ")
             parts.append(c)
             prev = (c, rect, line)
-        return clean_text("".join(parts))
+        return clean_selection_text("".join(parts))
 
 
 class PdfViewer(QScrollArea):
@@ -701,6 +723,8 @@ class PdfViewer(QScrollArea):
     FIT_NONE = 0      # 固定百分比
     FIT_WIDTH = 1     # 适合宽度
     FIT_PAGE = 2      # 适合页面
+    # 页面位图缓存总预算（字节）：超出时优先回收离视口最远的已渲染页面
+    MAX_PIXMAP_BYTES = 256 * 1024 * 1024
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -953,16 +977,19 @@ class PdfViewer(QScrollArea):
         self._render_timer.start()
 
     def _render_visible(self):
-        """渲染当前可见的页面（含上下各一页缓冲）。"""
+        """渲染当前可见的页面（含上下各一页缓冲），并回收远处页面的位图缓存。"""
         if not self.page_widgets:
             return
         value = self.verticalScrollBar().value()
         view_top = value
         view_bottom = value + self.viewport().height()
         rendered_any = False
+        visible = []
         for i, w in enumerate(self.page_widgets):
             w_top = w.y()
-            w_bottom = w.y() + w.height()
+            w_bottom = w_top + w.height()
+            if w_bottom >= view_top and w_top <= view_bottom:
+                visible.append(i)
             # 可见或接近可见（上下各一页缓冲）
             if w_bottom >= view_top - w.height() and w_top <= view_bottom + w.height():
                 w.ensure_rendered()
@@ -972,7 +999,59 @@ class PdfViewer(QScrollArea):
             for i, w in enumerate(self.page_widgets):
                 if w.y() + w.height() >= view_top:
                     w.ensure_rendered()
+                    visible = [i]
                     break
+        # 回收远处页面的位图缓存：保留当前可见页上下各 2 页
+        if not visible:
+            center = (view_top + view_bottom) / 2
+            nearest = min(
+                range(len(self.page_widgets)),
+                key=lambda idx: abs(
+                    self.page_widgets[idx].y()
+                    + self.page_widgets[idx].height() / 2 - center
+                ),
+            )
+            visible = [nearest]
+        first, last = min(visible), max(visible)
+        keep_from = max(0, first - 2)
+        keep_to = min(len(self.page_widgets) - 1, last + 2)
+        for i, w in enumerate(self.page_widgets):
+            if i < keep_from or i > keep_to:
+                w.release_pixmap()
+        self._enforce_pixmap_budget(view_top, view_bottom)
+
+    def _enforce_pixmap_budget(self, view_top: float, view_bottom: float):
+        """已渲染页面的位图总量超过预算时，优先回收离视口最远的页面。"""
+        rendered = [
+            (i, w) for i, w in enumerate(self.page_widgets)
+            if w.pixmap is not None and not w.pixmap.isNull()
+        ]
+        if not rendered:
+            return
+
+        def _pix_bytes(w):
+            return w.pixmap.width() * w.pixmap.height() * 4
+
+        total = sum(_pix_bytes(w) for _, w in rendered)
+        if total <= self.MAX_PIXMAP_BYTES:
+            return
+        view_mid = (view_top + view_bottom) / 2
+        rendered.sort(
+            key=lambda pair: abs(
+                pair[1].y() + pair[1].height() / 2 - view_mid
+            ),
+            reverse=True,
+        )
+        for _i, w in rendered:
+            if total <= self.MAX_PIXMAP_BYTES:
+                break
+            # 不回收当前视口内正在显示的页面
+            w_top = w.y()
+            w_bottom = w_top + w.height()
+            if w_bottom > view_top and w_top < view_bottom:
+                continue
+            total -= _pix_bytes(w)
+            w.release_pixmap()
 
     def go_to_page(self, page: int):
         """跳转到指定页（1-based）。"""
@@ -1032,7 +1111,7 @@ class PdfViewer(QScrollArea):
             return ""
         page = self.current_page()
         w = self.page_widgets[page - 1]
-        return clean_text(w.page.get_text("text"))
+        return clean_document_text(w.page.get_text("text"))
 
     def document_text(self, max_chars: int = 0) -> str:
         """返回整个文档的文本（按页拼接，页间用换行分隔）。
@@ -1044,7 +1123,7 @@ class PdfViewer(QScrollArea):
         parts = []
         total = 0
         for i, w in enumerate(self.page_widgets):
-            page_text = clean_text(w.page.get_text("text"))
+            page_text = clean_document_text(w.page.get_text("text"))
             if not page_text:
                 continue
             parts.append(f"【第 {i + 1} 页】\n{page_text}")
