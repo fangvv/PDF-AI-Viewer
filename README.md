@@ -5,14 +5,14 @@
 # PDF 阅读翻译器 / PDF Reader & Translator
 
 读英文文献太慢？划词即译，一句话让 AI 总结整篇论文，读完自动变成你自己的 `.md` 笔记。
-**免费、开源、单文件免安装。**
+**免费、源码公开、单文件免安装。**
 
 A desktop PDF reader with select-to-translate, AI full-document summary and ask-the-paper chat.
-**Free, open source, single-file portable.**
+**Free, source-available, single-file portable.**
 
 [![Stars](https://img.shields.io/github/stars/fangvv/PDF-AI-Viewer?style=social)](https://github.com/fangvv/PDF-AI-Viewer/stargazers)
 [![Forks](https://img.shields.io/github/forks/fangvv/PDF-AI-Viewer?style=social)](https://github.com/fangvv/PDF-AI-Viewer/forks)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows-lightgrey.svg)](#-快速开始--quick-start)
 
@@ -91,7 +91,7 @@ PDF on the left, translation on the right, AI summary report floating in the mid
 | 有疑问要追问 | 手动复制段落去问大模型 | 「AI 问答」自动带上整篇文献，多轮追问 |
 | 读完留个记录 | 新建文档一条条敲 | 问答自动写进同名 `.md`，重开文献即恢复 |
 | 晚上读文献 | 白底屏幕刺眼 | 夜间模式，PDF 页面自动反色 |
-| 二次开发 / 自己接模型 | 没门 | MIT 开源，支持任意 OpenAI 兼容接口 |
+| 二次开发 / 自己接模型 | 没门 | MITNC 许可，支持任意 OpenAI 兼容接口 |
 
 > 本表只对照「没有工具时的手工流程」，**不评价其他任何软件**。上表本项目一栏均为当前版本的实际能力，其余以各软件官方说明为准。
 
@@ -241,7 +241,7 @@ If the PDF's folder is not writable (read-only media, file locked by another pro
 
 | 问题 | 回答 |
 | --- | --- |
-| 免费吗？会不会有广告、会员、次数限制？ | 完全免费开源（MIT），无广告、无会员、不限次数 |
+| 免费吗？会不会有广告、会员、次数限制？ | 完全免费、源码公开（MITNC-1.1），无广告、无会员、不限次数 |
 | 一定要填 API Key 才能用吗？ | 不需要。划词翻译选「微软 Edge / MyMemory」开箱即用；只有 AI 总结、AI 问答、大模型翻译需要 Key |
 | 我的 API Key 安全吗？ | Key 只存在本机的 Windows 凭据管理器中，不写进配置文件、不上传、不发送到除服务商以外的任何地方 |
 | AI 会把我的论文传到云上吗？ | 只有在你使用大模型相关功能时，文本才会按你填的接口地址发给对应服务商；纯翻译用 Edge / MyMemory 走各自的公开接口 |
@@ -249,11 +249,11 @@ If the PDF's folder is not writable (read-only media, file locked by another pro
 | 支持 macOS / Linux 吗？ | 目前只提供 Windows 版。核心是 Python + PyQt6，跨平台移植门槛不高，欢迎提 Issue / PR |
 | 几百页的论文会卡吗？ | 页面按需渲染，滚动大文件依然流畅 |
 | 扫描版 PDF（纯图片）能用吗？ | 翻译与总结依赖可提取的文本；提取不出文本时 AI 问答会自动退回普通对话（软件本身暂不含 OCR） |
-| 界面能改吗？想二次开发 | 可以，MIT 许可，代码结构见[项目结构](#项目结构--project-structure)，`AGENTS.md` 里有开发约定 |
+| 界面能改吗？想二次开发 | 可以，MITNC-1.1 许可，代码结构见[项目结构](#项目结构--project-structure)，`AGENTS.md` 里有开发约定 |
 
 | Question | Answer |
 | --- | --- |
-| Is it free? Any ads, plans or quotas? | Completely free and open source (MIT). No ads, no paid plans, no usage caps |
+| Is it free? Any ads, plans or quotas? | Completely free and source-available (MITNC-1.1). No ads, no paid plans, no usage caps |
 | Do I need an API key to use it? | No. Select-to-translate works out of the box with Microsoft Edge / MyMemory; a key is only needed for LLM translation, summary and AI chat |
 | Is my API key safe? | It is stored only in your local Windows Credential Manager — never in a config file, never uploaded anywhere except to the provider you configured |
 | Does the AI upload my paper to the cloud? | Only when you use LLM features, and only to the provider endpoint you typed in |
@@ -261,7 +261,7 @@ If the PDF's folder is not writable (read-only media, file locked by another pro
 | macOS / Linux support? | Windows-only for now. The core is Python + PyQt6, so a port is not far off — Issues and PRs welcome |
 | Will a 500-page paper lag? | Pages render on demand, so scrolling large files stays smooth |
 | What about scanned (image-only) PDFs? | Translation and summary rely on extractable text; if there is none, AI chat falls back to plain conversation (the app has no built-in OCR yet) |
-| Can I modify it / build on it? | Yes, MIT licensed — see the [project structure](#项目结构--project-structure); `AGENTS.md` documents the conventions |
+| Can I modify it / build on it? | Yes, MITNC-1.1 licensed — see the [project structure](#项目结构--project-structure); `AGENTS.md` documents the conventions |
 
 ---
 
@@ -324,7 +324,7 @@ pdf_translator/
 ├── make_logo.py     # Logo 生成脚本
 ├── requirements.txt # 依赖清单
 ├── AGENTS.md        # 给 AI 助手/开发者的工程说明与约定
-├── LICENSE          # MIT 许可证
+├── LICENSE          # MITNC-1.1 许可证
 ├── dist/            # 打包产物（PDF阅读翻译器.exe）
 ├── screenshot1–4.png    # 界面截图（日间主界面 / 问答 / 大模型设置 / 夜间）
 └── logo.ico / logo.png  # 应用图标
@@ -357,7 +357,7 @@ When "Auto" is selected, the program tries each engine in turn until one succeed
 
 ## 许可证 / License
 
-[MIT](LICENSE)
+[MITNC-1.1](LICENSE) — source-available, not OSI open source（源码可用，非 OSI 开源）
 
 ---
 
