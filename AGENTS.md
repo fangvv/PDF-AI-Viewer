@@ -30,6 +30,7 @@ chat_log.py      # 问答记录读写：与 PDF 同目录同名的 .md 笔记
 latex_fallback.py # LaTeX 公式 → Unicode 兜底转换（总结与问答共用）
 settings.py      # 配置存储：阅读位置、最近历史、界面设置、大模型配置、问答笔记回退目录
 make_logo.py     # Logo 生成脚本（logo.ico / logo.png）
+TODO.md          # 剩余待改清单（按重要性分组，完成后删除对应条目）
 ```
 
 ## 运行
@@ -54,7 +55,7 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
    进而拖入 numpy / matplotlib / lxml / openpyxl / fontTools 等一整套数据科学库，
    导致 exe 从 ~65MB 膨胀到 ~110MB，超过 GitHub 100MB 文件限制导致无法推送。
    本项目只用 `pymupdf` 渲染 PDF，不需要这些库，已在 spec 中排除。
-2. exe 约 65MB，超过 GitHub 50MB 推荐上限但低于 100MB 硬限制，可正常推送（会有警告）。
+2. exe 约 58MB，超过 GitHub 50MB 推荐上限但低于 100MB 硬限制，可正常推送（会有警告）。
 3. 若改动后 exe 体积异常增大，先检查是否又引入了被排除的依赖。
 4. **打包后窗口/任务栏图标**：窗口/任务栏图标由 exe 运行时加载 `logo.ico`，必须在 spec 的
    `Analysis.datas` 里把 `logo.ico`/`logo.png` 打包进去（`datas=[('logo.ico', '.'), ('logo.png', '.')]`），
@@ -76,11 +77,18 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
    保持仓库整洁。注意 `dist/PDF阅读翻译器.exe` 和 `*.spec` 是**被 git 跟踪**的，不要误删。
 2. **更新文档**：若功能有增删改，同步更新 `README.md`（面向用户的功能/使用说明）和
    `AGENTS.md`（面向 AI 助手/开发者的工程约定与坑）。README 保持中英双语。
+   **并维护 `TODO.md`**：把本次完成的条目从 `TODO.md` 删除，新发现的问题按重要性补入。
 3. **重新打包**：`pyinstaller --noconfirm "PDF阅读翻译器.spec"`
 4. **确认体积**：检查 `dist/PDF阅读翻译器.exe` **小于 100MB**（GitHub 硬限制，超过会拒绝推送）
-5. **提交并推送**：`git add` 源码 + spec + exe + 两个 md，然后 `git commit` + `git push`
+5. **提交并推送**：`git add` 源码 + spec + exe + `README.md` + `AGENTS.md` + `TODO.md`，然后 `git commit` + `git push`
 
 > 若打包后 exe 超过 100MB，说明又引入了被排除的依赖，先排查再推送。
+
+## 待办清单（TODO.md）
+
+剩余的待改事项统一记录在仓库根目录的 `TODO.md`（按 P0/P1/P2 重要性分组）。
+**每次完成其中一项改动后，必须从 `TODO.md` 删除对应条目**；新发现的问题也按重要性补入。
+提交前检查 `TODO.md` 是否与本次改动同步（做完的已删、新增的已记）。
 
 ## 已知代码约定 / 坑
 
