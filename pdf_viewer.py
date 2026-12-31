@@ -120,6 +120,10 @@ class PdfPageWidget(QWidget):
                         (pymupdf.Rect(link["from"]), target_page, pymupdf.Rect(target_rect))
                     )
         self._hover_link = None
+        # 跨页/追加选区由 PdfViewer 统一管理；page_index 与 _viewer 由 PdfViewer 创建时设置
+        self.page_index = -1
+        self._viewer = None
+        self._sel_mode = None      # None / "extend"（Shift 延伸）/ "append"（Ctrl 追加）
 
     def _link_at(self, pos) -> str | None:
         """返回位置 pos 处的链接 URI，无则返回 None。"""
@@ -512,9 +516,44 @@ class PdfPageWidget(QWidget):
         return idx, idx
 
     def _handle_left_click(self, event, force_double: bool = False):
-        """左键按下/双击统一入口：区分单击、双击选词、三击选段。"""
+        """左键按下/双击统一入口：单击/双击选词/三击选段，支持 Shift 跨页延伸、Ctrl 追加选区。"""
         pos = event.position()
         now = time.monotonic()
+        self.setFocus()
+        self._ensure_text_layout()
+        idx = self._char_index_at(pos)
+        self._press_pos = pos
+        self._dragged = False
+        self._sel_mode = None
+        mods = event.modifiers()
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+
+        # Shift+点击/拖动：从已有锚点延伸选区（可跨页）
+        if (shift and self._viewer is not None
+                and self._viewer.has_anchor() and idx is not None):
+            self._sel_mode = "extend"
+            self._click_count = 1
+            self._last_click_time = now
+            self._last_click_pos = None  # 不参与后续双击计数
+            self._sel_anchor = None
+            self._sel_focus = None
+            self._viewer.extend_selection_to(self.page_index, idx)
+            return
+
+        if idx is None:
+            # 点击空白：清除全部选区
+            self._click_count = 1
+            self._last_click_time = now
+            self._last_click_pos = pos
+            self._sel_anchor = None
+            self._sel_focus = None
+            self._clear_selection()
+            if self._viewer is not None:
+                self._viewer.clear_selection()
+            return
+
+        # 多击检测（双击选词 / 三击选段）
         near = False
         if self._last_click_pos is not None:
             dx = abs(pos.x() - self._last_click_pos.x())
@@ -531,30 +570,47 @@ class PdfPageWidget(QWidget):
             self._click_count = 2
         self._last_click_time = now
         self._last_click_pos = pos
-        self._press_pos = pos
-        self._dragged = False
-        self.setFocus()
-        self._ensure_text_layout()
-        idx = self._char_index_at(pos)
-        if idx is None:
-            self._sel_anchor = None
-            self._sel_focus = None
-            self._clear_selection()
+
+        if ctrl:
+            # Ctrl：保留已有选区，等待拖动/双击后追加
+            self._sel_mode = "append"
+            self._sel_anchor = idx
+            self._sel_focus = idx
+            if self._click_count == 2:
+                start, end = self._word_range_at(idx)
+                self._sel_anchor, self._sel_focus = start, end
+                self._set_selection(start, end)
+            elif self._click_count >= 3:
+                start, end = self._block_range_at(idx)
+                self._sel_anchor, self._sel_focus = start, end
+                self._set_selection(start, end)
+            # 单击不改变现有高亮，拖动时再形成选区
+            self.update()
             return
+
+        # 普通点击：清除旧的跨页/本页选区
+        if self._viewer is not None:
+            self._viewer.clear_selection()
         if self._click_count == 2:
             start, end = self._word_range_at(idx)
             self._sel_anchor, self._sel_focus = start, end
             self._set_selection(start, end)
+            if self._viewer is not None:
+                self._viewer.set_anchor(self.page_index, start)
         elif self._click_count >= 3:
             start, end = self._block_range_at(idx)
             self._sel_anchor, self._sel_focus = start, end
             self._set_selection(start, end)
+            if self._viewer is not None:
+                self._viewer.set_anchor(self.page_index, start)
         else:
             # 单击：先不形成选区，等拖动时再选（单击不应选中单个字符）
             self._sel_anchor = idx
             self._sel_focus = idx
             self._sel_range = None
             self._sel_rects = []
+            if self._viewer is not None:
+                self._viewer.set_anchor(self.page_index, idx)
         self.update()
 
     def mousePressEvent(self, event):
@@ -580,7 +636,21 @@ class PdfPageWidget(QWidget):
             elif not uri and not internal and self._hover_link:
                 self._hover_link = None
                 self.setCursor(Qt.CursorShape.IBeamCursor)
-        if not dragging or self._sel_anchor is None:
+            return
+        if self._sel_mode == "extend":
+            # Shift 拖动：按全局坐标映射到任意页的字符，跨页延伸选区
+            if self._press_pos is not None and not self._dragged:
+                dx = abs(event.position().x() - self._press_pos.x())
+                dy = abs(event.position().y() - self._press_pos.y())
+                if dx + dy > 3:
+                    self._dragged = True
+            if self._viewer is not None and self._dragged:
+                target = self._viewer.char_at_global_pos(
+                    event.globalPosition().toPoint())
+                if target is not None:
+                    self._viewer.extend_selection_to(*target)
+            return
+        if self._sel_anchor is None:
             return
         if not self._dragged and self._press_pos is not None:
             dx = abs(event.position().x() - self._press_pos.x())
@@ -600,7 +670,41 @@ class PdfPageWidget(QWidget):
         if event.button() != Qt.MouseButton.LeftButton or self._press_pos is None:
             return
         pos = event.position()
-        # 单击（未拖动）优先处理链接点击
+        mode = self._sel_mode
+        viewer = self._viewer
+
+        if mode == "extend":
+            # Shift 点击/拖动结束：文本与高亮由 PdfViewer 统一维护
+            if self._dragged and viewer is not None:
+                target = viewer.char_at_global_pos(event.globalPosition().toPoint())
+                if target is not None:
+                    viewer.extend_selection_to(*target)
+            text = viewer.selection_text() if viewer is not None else ""
+            if text:
+                self.textSelected.emit(text)
+                self.textSelectedAt.emit(text, event.globalPosition().toPoint())
+            self._finish_press()
+            return
+
+        if mode == "append":
+            # Ctrl 追加：把本次选区追加到已有选区
+            if self._dragged or self._click_count >= 2:
+                if self._dragged:
+                    idx = self._char_index_at(pos, clamp=True)
+                    if idx is not None:
+                        self._sel_focus = idx
+                        self._set_selection(self._sel_anchor, idx)
+                if viewer is not None and self._sel_range is not None:
+                    start, end = self._sel_range
+                    viewer.append_selection(self.page_index, start, end)
+                    text = viewer.selection_text()
+                    if text:
+                        self.textSelected.emit(text)
+                        self.textSelectedAt.emit(text, event.globalPosition().toPoint())
+            self._finish_press()
+            return
+
+        # 普通选择：单击（未拖动）优先处理链接点击
         if not self._dragged and self._click_count == 1:
             uri = self._link_at(pos)
             if uri:
@@ -622,6 +726,8 @@ class PdfPageWidget(QWidget):
         if self._dragged or self._click_count >= 2:
             text = self._selected_text()
         if text:
+            if viewer is not None and self._sel_range is not None:
+                viewer.register_selection(self.page_index, *self._sel_range)
             self.textSelected.emit(text)
             # 同时发出全局坐标，用于显示浮动翻译按钮
             self.textSelectedAt.emit(text, event.globalPosition().toPoint())
@@ -630,12 +736,17 @@ class PdfPageWidget(QWidget):
     def _finish_press(self):
         self._press_pos = None
         self._dragged = False
+        self._sel_mode = None
         self.update()
 
     def keyPressEvent(self, event):
         # Ctrl+C 复制当前选中的 PDF 原文
         if event.matches(QKeySequence.StandardKey.Copy):
-            text = self._selected_text()
+            text = ""
+            if self._viewer is not None and self._viewer.has_selection():
+                text = self._viewer.selection_text()
+            if not text:
+                text = self._selected_text()
             if text:
                 QApplication.clipboard().setText(text)
                 event.accept()
@@ -657,43 +768,64 @@ class PdfPageWidget(QWidget):
 
     def _update_selection_rects(self):
         """把当前字符区间按行合并成高亮矩形（widget 坐标）。"""
-        self._sel_rects = []
         if self._sel_range is None:
+            self._sel_rects = []
             return
-        start, end = self._sel_range
+        self._sel_rects = self._rects_for_ranges([self._sel_range])
+
+    def _rects_for_ranges(self, ranges):
+        """把多个字符闭区间按行合并成高亮矩形（widget 坐标）。"""
         rects = []
-        cur = None
-        cur_line = None
-        for idx in range(start, end + 1):
-            if idx < 0 or idx >= len(self._flat_chars):
+        for start, end in ranges:
+            if start > end:
+                start, end = end, start
+            n = len(self._flat_chars)
+            if n == 0:
                 continue
-            rect = self._flat_chars[idx][1]
-            line = self._char_line[idx]
-            if cur is None:
-                cur, cur_line = pymupdf.Rect(rect), line
-            elif line == cur_line:
-                cur = _rect_union(cur, rect)
-            else:
+            start = max(0, start)
+            end = min(n - 1, end)
+            cur = None
+            cur_line = None
+            for idx in range(start, end + 1):
+                rect = self._flat_chars[idx][1]
+                line = self._char_line[idx]
+                if cur is None:
+                    cur, cur_line = pymupdf.Rect(rect), line
+                elif line == cur_line:
+                    cur = _rect_union(cur, rect)
+                else:
+                    rects.append(cur)
+                    cur, cur_line = pymupdf.Rect(rect), line
+            if cur is not None:
                 rects.append(cur)
-                cur, cur_line = pymupdf.Rect(rect), line
-        if cur is not None:
-            rects.append(cur)
         z = self.zoom
-        self._sel_rects = [
+        return [
             QRectF(r.x0 * z, r.y0 * z, (r.x1 - r.x0) * z, (r.y1 - r.y0) * z)
             for r in rects
         ]
 
-    def _selected_text(self) -> str:
-        """提取当前字符区间的文本。"""
-        if self._sel_range is None:
+    def show_selection_ranges(self, ranges):
+        """显示由 PdfViewer 统一管理的选区高亮（跨页/追加，支持同页多区间）。"""
+        if ranges:
+            self._ensure_text_layout()
+        self._sel_range = None
+        self._sel_rects = self._rects_for_ranges(ranges)
+        self.update()
+
+    def text_for_range(self, start: int, end: int) -> str:
+        """返回本页字符闭区间 [start, end] 的清洗文本。"""
+        if not self._flat_chars:
+            self._ensure_text_layout()
+        if not self._flat_chars:
             return ""
-        start, end = self._sel_range
+        n = len(self._flat_chars)
+        start = max(0, min(start, n - 1))
+        end = max(0, min(end, n - 1))
+        if start > end:
+            start, end = end, start
         parts = []
         prev = None
         for idx in range(start, end + 1):
-            if idx < 0 or idx >= len(self._flat_chars):
-                continue
             c, rect = self._flat_chars[idx]
             line = self._char_line[idx]
             if prev is not None:
@@ -707,6 +839,12 @@ class PdfPageWidget(QWidget):
             parts.append(c)
             prev = (c, rect, line)
         return clean_selection_text("".join(parts))
+
+    def _selected_text(self) -> str:
+        """提取当前字符区间的文本。"""
+        if self._sel_range is None:
+            return ""
+        return self.text_for_range(*self._sel_range)
 
 
 class PdfViewer(QScrollArea):
@@ -733,6 +871,9 @@ class PdfViewer(QScrollArea):
         self.fit_mode = self.FIT_NONE
         self.theme = "light"  # 当前主题，新建页面时继承
         self.page_widgets = []
+        # 查看器级选区：支持跨页延伸与 Ctrl 追加（每个元素为 (page_idx, start, end)）
+        self._selection_segments = []
+        self._selection_anchor = None  # (page_idx, char_idx)
         self._container = QWidget()
         self._layout = QVBoxLayout(self._container)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -791,6 +932,8 @@ class PdfViewer(QScrollArea):
         # 只创建占位 widget，不渲染位图
         for page in self.doc:
             w = PdfPageWidget(page, self.zoom, self.theme)
+            w.page_index = len(self.page_widgets)
+            w._viewer = self
             w.textSelected.connect(self.textSelected)
             w.textSelectedAt.connect(self.textSelectedAt)
             w.linkClicked.connect(self.linkClicked)
@@ -815,6 +958,8 @@ class PdfViewer(QScrollArea):
         total = self.doc.page_count
         for i, page in enumerate(self.doc):
             w = PdfPageWidget(page, self.zoom, self.theme)
+            w.page_index = len(self.page_widgets)
+            w._viewer = self
             w.textSelected.connect(self.textSelected)
             w.textSelectedAt.connect(self.textSelectedAt)
             w.linkClicked.connect(self.linkClicked)
@@ -831,6 +976,8 @@ class PdfViewer(QScrollArea):
     def _clear_pages(self):
         # 立即从布局中移除旧页面，避免 deleteLater 延迟删除期间
         # 新旧页面混在一起（连续快速打开多个 PDF 时会出现混乱）
+        self._selection_segments = []
+        self._selection_anchor = None
         for w in self.page_widgets:
             self._layout.removeWidget(w)
             w.deleteLater()
@@ -913,6 +1060,7 @@ class PdfViewer(QScrollArea):
         self.fit_mode = self.FIT_NONE
         self.zoom = zoom
         pos = self._capture_position()
+        self.clear_selection()
         for w in self.page_widgets:
             w.set_zoom(zoom)
         # 强制布局更新，确保 w.y() 正确
@@ -951,6 +1099,7 @@ class PdfViewer(QScrollArea):
         zoom = max(0.1, min(zoom, 5.0))
         self.zoom = zoom
         pos = self._capture_position()
+        self.clear_selection()
         for w in self.page_widgets:
             w.set_zoom(zoom)
         # 强制布局更新，确保 w.y() 正确
@@ -1131,6 +1280,122 @@ class PdfViewer(QScrollArea):
             if max_chars and total >= max_chars:
                 break
         return "\n\n".join(parts)
+
+    # ---------- 跨页 / 追加选区 ----------
+
+    def has_selection(self) -> bool:
+        return bool(self._selection_segments)
+
+    def has_anchor(self) -> bool:
+        return self._selection_anchor is not None
+
+    def set_anchor(self, page_index: int, char_index: int):
+        self._selection_anchor = (page_index, char_index)
+
+    def clear_selection(self):
+        """清除跨页/追加选区状态与所有页面的选区高亮。"""
+        self._selection_segments = []
+        self._selection_anchor = None
+        for w in self.page_widgets:
+            w.show_selection_ranges([])
+
+    def _page_last_index(self, page_index: int) -> int:
+        if 0 <= page_index < len(self.page_widgets):
+            w = self.page_widgets[page_index]
+            w._ensure_text_layout()
+            return len(w._flat_chars) - 1
+        return -1
+
+    def _segments_between(self, anchor, focus) -> list:
+        """计算 anchor → focus 两个字符位置之间覆盖的跨页字符区间列表。"""
+        a_page, a_idx = anchor
+        f_page, f_idx = focus
+        if a_page == f_page:
+            return [(a_page, min(a_idx, f_idx), max(a_idx, f_idx))]
+        segments = []
+        if a_page < f_page:
+            last_a = self._page_last_index(a_page)
+            if last_a >= a_idx:
+                segments.append((a_page, a_idx, last_a))
+            for p in range(a_page + 1, f_page):
+                last = self._page_last_index(p)
+                if last >= 0:
+                    segments.append((p, 0, last))
+            if f_idx >= 0:
+                segments.append((f_page, 0, f_idx))
+        else:
+            last_f = self._page_last_index(f_page)
+            if last_f >= f_idx:
+                segments.append((f_page, f_idx, last_f))
+            for p in range(f_page + 1, a_page):
+                last = self._page_last_index(p)
+                if last >= 0:
+                    segments.append((p, 0, last))
+            if a_idx >= 0:
+                segments.append((a_page, 0, a_idx))
+        return segments
+
+    def extend_selection_to(self, page_index: int, char_index: int):
+        """从当前锚点延伸到 (page_index, char_index)（Shift 跨页选择）。"""
+        if self._selection_anchor is None:
+            return
+        if not (0 <= page_index < len(self.page_widgets)):
+            return
+        self._selection_segments = self._segments_between(
+            self._selection_anchor, (page_index, char_index))
+        self._apply_selection_highlights()
+
+    def register_selection(self, page_index: int, start: int, end: int):
+        """记录单页本地选区（替换已有跨页/追加选区）。"""
+        if start > end:
+            start, end = end, start
+        self._selection_segments = [(page_index, start, end)]
+        self._apply_selection_highlights()
+
+    def append_selection(self, page_index: int, start: int, end: int):
+        """把一段选区追加到已有选区（Ctrl 追加选区）。"""
+        if start > end:
+            start, end = end, start
+        self._selection_segments = list(self._selection_segments) + [
+            (page_index, start, end)
+        ]
+        self._selection_anchor = (page_index, start)
+        self._apply_selection_highlights()
+
+    def _apply_selection_highlights(self):
+        ranges_by_page = {}
+        for page_index, start, end in self._selection_segments:
+            if 0 <= page_index < len(self.page_widgets):
+                ranges_by_page.setdefault(page_index, []).append((start, end))
+        for i, w in enumerate(self.page_widgets):
+            w.show_selection_ranges(ranges_by_page.get(i, []))
+
+    def selection_text(self) -> str:
+        """返回当前跨页/追加选区的完整文本（按选区顺序拼接）。"""
+        if not self._selection_segments:
+            return ""
+        parts = []
+        for page_index, start, end in self._selection_segments:
+            if 0 <= page_index < len(self.page_widgets):
+                part = self.page_widgets[page_index].text_for_range(start, end)
+                if part:
+                    parts.append(part)
+        if not parts:
+            return ""
+        return clean_selection_text("\n".join(parts))
+
+    def char_at_global_pos(self, global_pos):
+        """根据全局屏幕坐标返回所在页面的 (page_index, char_index)，无则 None。"""
+        for i, w in enumerate(self.page_widgets):
+            if not w.isVisible():
+                continue
+            local = w.mapFromGlobal(global_pos)
+            if 0 <= local.x() < w.width() and 0 <= local.y() < w.height():
+                w._ensure_text_layout()
+                idx = w._char_index_at(local, clamp=True)
+                if idx is not None:
+                    return i, idx
+        return None
 
     def search(self, text: str) -> list:
         """全文搜索，返回匹配列表 [(page_index, pymupdf.Rect), ...]（page_index 为 0-based）。"""

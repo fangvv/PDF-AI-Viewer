@@ -105,7 +105,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ## 功能特性 / Features
 
 - 📄 **PDF 阅读**：按需渲染，打开大文件也不卡顿；支持适合页面 / 适合宽度 / 百分比三种缩放模式，也可用 `Ctrl + 滚轮` 快速缩放
-- 🖱️ **精确划词翻译**：字符级选择，拖拽按阅读顺序选中任意片段（支持双栏论文按栏选择）；双击选单词、三击选整段；选中后按 `Ctrl + C` 可复制 PDF 原文（双击行末连字符断词会接上下一行）
+- 🖱️ **精确划词翻译**：字符级选择，拖拽按阅读顺序选中任意片段（支持双栏论文按栏选择）；双击选单词、三击选整段；按住 `Shift` 点击/拖动可跨页延伸选区，按住 `Ctrl` 拖动或双击可追加选区（合并后一起翻译）；选中后按 `Ctrl + C` 可复制 PDF 原文（双击行末连字符断词会接上下一行）
 - 🎯 **浮动翻译按钮**：刷选文本后，翻译按钮自动出现在鼠标附近，点击即可翻译，无需移动鼠标
 - 🌐 **多翻译引擎**：内置微软 Edge、通用 OpenAI 兼容大模型、MyMemory 三个接口，可自动回退或手动选择
 - 🤖 **全文总结**：对整篇论文调用大模型生成结构化总结（背景、方法、数据、结论、优缺点、后续方向），流式输出实时显示，独立可缩放窗口，支持 Markdown 渲染与公式显示
@@ -126,7 +126,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ---
 
 - 📄 **PDF reading**: on-demand rendering, smooth even for large files; supports Fit Page / Fit Width / Percentage zoom modes
-- 🖱️ **Select-to-translate**: character-level selection — drag in reading order to select any fragment (column-aware for two-column papers); double-click to select a word, triple-click to select a paragraph; press `Ctrl + C` to copy the selected PDF text (double-clicking a line-end hyphenated word joins the next line)
+- 🖱️ **Select-to-translate**: character-level selection — drag in reading order to select any fragment (column-aware for two-column papers); double-click to select a word, triple-click to select a paragraph; hold `Shift` and click/drag to extend the selection across pages, or hold `Ctrl` while dragging/double-clicking to append additional ranges (translated together); press `Ctrl + C` to copy the selected PDF text (double-clicking a line-end hyphenated word joins the next line)
 - 🎯 **Floating translate button**: appears near the mouse after selecting text; click to translate without moving the mouse
 - 🌐 **Multiple translation engines**: built-in Microsoft Edge, generic OpenAI-compatible LLM, and MyMemory, with auto-fallback or manual selection
 - 🤖 **Full-document summary**: summarizes the entire paper via LLM (background, methods, data, findings, pros/cons, future work) with streaming output, shown in a resizable standalone window with Markdown rendering and formula display
@@ -149,7 +149,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ## 使用说明 / Usage
 
 1. 点击「打开 PDF」或使用 `Ctrl + O` 打开一个 PDF 文件（也可直接把 PDF 拖到窗口）
-2. 在左侧 PDF 中用鼠标刷选要翻译的文本（向下/向上拖拽按阅读顺序选择，双击选单词，三击选整段，`Ctrl + C` 复制选中原文），翻译按钮会出现在鼠标附近，点击即可翻译
+2. 在左侧 PDF 中用鼠标刷选要翻译的文本（向下/向上拖拽按阅读顺序选择，双击选单词，三击选整段；按住 Shift 点击/拖动跨页延伸选区，按住 Ctrl 拖动/双击追加选区；`Ctrl + C` 复制选中原文），翻译按钮会出现在鼠标附近，点击即可翻译
 3. 翻译结果显示在右侧；也可点击「翻译选中内容」或按 `Ctrl + T`
 4. 可在右上角选择翻译引擎（自动 / 微软 Edge / 大模型 / MyMemory）
 5. 使用「A- / A+」按钮调节翻译字体大小
@@ -166,7 +166,7 @@ select-to-translate → full-document summary → ask the paper → notes writte
 ---
 
 1. Click "Open PDF" or press `Ctrl + O` to open a PDF file (or drag a PDF onto the window)
-2. Select the text you want to translate in the PDF on the left (drag in reading order; double-click for a word, triple-click for a paragraph, `Ctrl + C` to copy the original text); a translate button appears near the mouse — click it to translate
+2. Select the text you want to translate in the PDF on the left (drag in reading order; double-click for a word, triple-click for a paragraph; hold Shift and click/drag to extend across pages, or Ctrl-drag/double-click to append ranges; `Ctrl + C` to copy the original text); a translate button appears near the mouse — click it to translate
 3. The result appears on the right; you can also click "Translate Selected" or press `Ctrl + T`
 4. Choose a translation engine in the top-right (Auto / Microsoft Edge / LLM / MyMemory)
 5. Use the "A- / A+" buttons to adjust the translation font size

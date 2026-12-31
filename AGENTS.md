@@ -141,8 +141,14 @@ pyinstaller --noconfirm "PDF阅读翻译器.spec"
   缩放/切主题都不重建）；拖动按阅读顺序取字符区间（`_sel_anchor`→`_sel_focus`），高亮按行合并矩形；
   双击选词（`_word_range_at`，含行末连字符断词接续）、三击选块/段（`_block_range_at`）；
   多击计数统一在 `_handle_left_click` 按时间+距离统计（Qt 第二次点击发 `mouseDoubleClickEvent`
-  而不是 `mousePressEvent`，两者都要路由过去）；`Ctrl+C` 靠 `StrongFocus` + `keyPressEvent` 复制
-  `_selected_text()`；单击不形成选区、点击空白清除选区。
+  而不是 `mousePressEvent`，两者都要路由过去）；`Ctrl+C` 靠 `StrongFocus` + `keyPressEvent` 优先复制
+  `PdfViewer.selection_text()`（跨页/追加选区），否则回退 `_selected_text()`；单击不形成选区、点击空白清除选区。
+  **跨页 / 追加选区**：由 `PdfViewer` 统一维护 `_selection_segments`（`(page_idx, start, end)` 列表）与
+  `_selection_anchor`；`PdfPageWidget` 在创建时设 `page_index` 与 `_viewer`。`Shift`+点击/拖动调用
+  `extend_selection_to()`（拖动时用 `char_at_global_pos()` 按全局坐标映射到目标页字符），`Ctrl`+拖动/双击
+  调用 `append_selection()` 追加，普通选择释放时用 `register_selection()` 登记；高亮由
+  `show_selection_ranges(ranges)` 支持同页多区间，文本由 `selection_text()` 跨页拼接（中间页整页、
+  `clean_selection_text` 处理跨页断词）。`set_zoom` / `_apply_fit` / `_clear_pages` 会清空选区状态。
   **双栏论文**：`_ensure_text_layout()` 先用 `_order_lines_for_reading()` 重排阅读顺序（页面中部找跨越
   最少的栏间断点分左右栏，左栏→右栏，通栏标题/页脚按 y 插入）；`_char_index_at()` 必须同时算行框的
   横向与纵向距离——只看 y 时右栏与左栏同 y 的行距离相同，会永远选中先出现的左栏行，导致右栏选不中。
